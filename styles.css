@@ -289,3 +289,12 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 .ink-hint-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
 .ink-hint-row button { font-size: var(--font-ui-small); height: auto; padding: 4px 12px; border-radius: var(--radius-s); }
 .ink-hint-note { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+
+/* typed label of a box, while typing: sits on the box, looks like the label */
+.infinite-paper-view .ink-label-edit {
+	position: absolute; left: 0; top: 0; z-index: 3; margin: 0; padding: 0;
+	border: none; outline: none; box-shadow: none; background: transparent; resize: none; overflow: hidden;
+	text-align: center; white-space: pre-wrap; user-select: text; -webkit-user-select: text;
+}
+.infinite-paper-view .ink-label-edit:focus, .infinite-paper-view .ink-label-edit:hover { border: none; box-shadow: none; background: transparent; }
+.infinite-paper-view .ink-label-edit.is-measuring { height: 0 !important; }

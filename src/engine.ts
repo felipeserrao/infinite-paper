@@ -1,5 +1,5 @@
 import { Store, Stroke, Rect, LinkInfo, LINK_BOX, LINK_BORDER, compactPoints, computeBBox, centerlinePath, getPath, hitStroke, outlineToPath, paintStroke, pointInPoly, strokeOutline, tailLag,
-	ArrowInfo, ShapeInfo, Bind, rectOf, isTarget, paintShape, routeArrow, arrowAims, arrowPoint, bendThrough, shapePoly, strokeBBox, newUid } from "./store";
+	ArrowInfo, ShapeInfo, Bind, rectOf, labelSize, wrapLabel, LABEL_FONT, LABEL_PAD, LABEL_LINE, isTarget, paintShape, routeArrow, arrowEnds, arrowPoint, bendFor, shapePoly, strokeBBox, newUid } from "./store";
 import { live } from "./settings";
 import { exp } from "./exp";
 import { TileCache, Tile, TILE, MIN_LEVEL, MAX_LEVEL, tileWorldSize } from "./tiles";
@@ -48,6 +48,8 @@ export class InkEngine {
 	tool: Tool = "pen";
 	/** what the shape tool draws */
 	shapeKind: ShapeKind = "rect";
+	/** new arrows go at right angles (tldraw's elbow arrows, most of what was drawn there) or curve */
+	elbowArrows = true;
 	color = "#1e1e1e";
 	size = 4.5;
 	touchDraws = false;
@@ -79,6 +81,8 @@ export class InkEngine {
 	private lastPenAt = 0;
 	/** pen went down on a link box: no ink until it moves; lifted in place = select the box */
 	private penTap: null | { sx: number; sy: number; box: Stroke } = null;
+	/** a tap on a selected box (or the selection bar) asks to type its label: the view opens a text field */
+	onEditText: (box: Stroke) => void = () => {};
 	/** link boxes were added or removed (the view keeps the header's [[ ]] lines in step) */
 	onLinksChanged: (removed: string[]) => void = () => {};
 
@@ -144,6 +148,9 @@ export class InkEngine {
 	private followGhosts: Stroke[] = [];
 	/** dragging a handle of the selected arrow: an end (re-attaches where it's dropped) or the middle (bends it) */
 	private arrowEdit: null | { arrow: Stroke; which: "a" | "b" | "m"; ghost: Stroke } = null;
+	/** the box whose label is being typed: off the page meanwhile, drawn without its label */
+	private textEdit: Stroke | null = null;
+	private measureCtx: CanvasRenderingContext2D | null = null;
 
 	// frame loop
 	private raf = 0;
@@ -240,6 +247,7 @@ export class InkEngine {
 		this.tiles.clear();
 		this.undoStack = []; this.redoStack = [];
 		this.clearSelection();
+		this.textEdit = null;
 		const cam = this.store.load(text);
 		if (cam) this.cam = cam;
 		this.perf.loadMs = performance.now() - t0;
@@ -259,12 +267,12 @@ export class InkEngine {
 	clearAll() { this.store.clear(); this.tiles.clear(); this.undoStack = []; this.redoStack = []; this.clearSelection(); this.requestFrame(); }
 
 	/** replace everything with these strokes (e.g. read from a tldraw note); no undo, no change events */
-	loadStrokes(strokes: { color: string; size: number; pts: Float32Array; link?: LinkInfo }[], cam: Camera | null) {
+	loadStrokes(strokes: { color: string; size: number; pts: Float32Array; link?: LinkInfo; shape?: ShapeInfo; uid?: number }[], cam: Camera | null) {
 		const t0 = performance.now();
 		this.store.clear(); this.tiles.clear();
 		this.undoStack = []; this.redoStack = [];
 		this.clearSelection();
-		for (const s of strokes) this.store.add(this.store.create(s.color, s.size, s.pts, s.link));
+		for (const s of strokes) this.store.add(this.store.create(s.color, s.size, s.pts, s.link, s));
 		if (cam) this.cam = { ...cam };
 		this.perf.loadMs = performance.now() - t0;
 		this.drawOverlay();
@@ -517,6 +525,7 @@ export class InkEngine {
 			for (const s of this.erased) paintStroke(ctx, s);
 			ctx.globalAlpha = 1;
 		}
+		if (this.textEdit) { this.setWorldTransform(ctx); paintShape(ctx, this.textEdit, this.textEdit.color, true); }
 		if (!this.selection.length || !this.selBox) return;
 		if (this.moving && live.settings.moveGuides) this.drawGuides();
 		const dx = this.moving?.dx ?? 0, dy = this.moving?.dy ?? 0;
@@ -1264,6 +1273,7 @@ export class InkEngine {
 
 	private beginMove(wx: number, wy: number) {
 		this.moving = { sx: wx, sy: wy, dx: 0, dy: 0 };
+		this.moveStartAt = performance.now();
 		// lift strokes off the tiles; they ride on the overlay while dragging
 		for (const s of this.selection) this.store.remove(s);
 		this.liftFollowers(this.selection);
@@ -1280,6 +1290,9 @@ export class InkEngine {
 		this.landFollowers();
 		for (const s of this.selection) this.store.translate(s, m.dx, m.dy);
 		this.addStrokes(this.selection);
+		// a quick tap on a selected box (not a drag): type its label
+		const frame = !m.dx && !m.dy && performance.now() - this.moveStartAt < 350 ? this.selectedFrame() : null;
+		if (frame?.shape?.kind === "rect") { this.setSelection(this.selection); this.onEditText(frame); return; }
 		if (m.dx || m.dy) {
 			const move: UndoEntry = { type: "move", strokes: [...this.selection], dx: m.dx, dy: m.dy };
 			const fix = this.fixArrows(this.selection);
@@ -1287,6 +1300,54 @@ export class InkEngine {
 			this.selection = this.selection.map((s) => fix.swapped.get(s) ?? s);
 		}
 		this.setSelection(this.selection);
+	}
+
+	private moveStartAt = 0;
+
+	// ---------- typed labels ----------
+	/** start typing a box's label: it leaves the page (the overlay draws it without the label) until endTextEdit */
+	beginTextEdit(box: Stroke): boolean {
+		if (box.shape?.kind !== "rect" || this.textEdit || !this.store.strokes.has(box.id)) return false;
+		this.clearSelection();
+		this.textEdit = box;
+		this.store.remove(box);
+		this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0;
+		this.tiles.invalidate(box.bbox, this.isTileVisible);
+		this.compose(false);
+		this.drawOverlay();
+		return true;
+	}
+
+	/** where the label being typed sits, in CSS px: the box, the font size and colour */
+	textEditScreen(): null | { x0: number; y0: number; x1: number; y1: number; fs: number; pad: number; line: number; color: string; font: string } {
+		const b = this.textEdit;
+		if (!b) return null;
+		const r = rectOf(b), z = this.cam.z;
+		return { x0: r.x0 * z + this.cam.x, y0: r.y0 * z + this.cam.y, x1: r.x1 * z + this.cam.x, y1: r.y1 * z + this.cam.y, fs: labelSize(b) * z, pad: LABEL_PAD * z, line: LABEL_LINE, color: b.color, font: LABEL_FONT };
+	}
+
+	/** finish typing: the box gets the label (taller if the text needs it; its arrows follow), one undo step; stays selected */
+	endTextEdit(text: string) {
+		const box = this.textEdit;
+		if (!box) return;
+		this.textEdit = null;
+		const t = text.replace(/\s+$/, ""), sh = box.shape as Extract<ShapeInfo, { kind: "rect" }>;
+		if (t === (sh.text ?? "")) { this.addStrokes([box]); this.selectLink(box); return; }
+		const fs = labelSize(box), r = rectOf(box);
+		let y1 = r.y1;
+		if (t) {
+			if (!this.measureCtx) this.measureCtx = createEl("canvas").getContext("2d");
+			const ctx = this.measureCtx!;
+			ctx.font = `${fs}px ${LABEL_FONT}`;
+			const need = wrapLabel(ctx, t, Math.max(fs, r.x1 - r.x0 - 2 * LABEL_PAD)).length * fs * LABEL_LINE + 2 * LABEL_PAD;
+			y1 = Math.max(r.y1, r.y0 + need);
+		}
+		const shape: ShapeInfo = t ? { kind: "rect", text: t, fs } : { kind: "rect" };
+		const nb = this.store.create(box.color, box.size, new Float32Array([r.x0, r.y0, r.x1, y1]), undefined, { shape, uid: box.uid });
+		this.addStrokes([nb]);
+		const fix = y1 !== r.y1 ? this.fixArrows([nb]) : { removed: [], added: [] };
+		this.push({ type: "swap", removed: [box, ...fix.removed], added: [nb, ...fix.added] });
+		this.selectLink(nb);
 	}
 
 	// ---------- shapes ----------
@@ -1307,8 +1368,7 @@ export class InkEngine {
 
 	/** a copy of an arrow sent along its (possibly moved) shapes; `info` swaps in new settings */
 	private rerouted(a: Stroke, rectFor: (id: number) => Rect | null, info = a.shape as ArrowInfo): Stroke {
-		const p = a.pts;
-		return this.store.create(a.color, a.size, routeArrow(info, [p[0], p[1], p[4], p[5]], rectFor), undefined, { shape: info });
+		return this.store.create(a.color, a.size, routeArrow(info, arrowEnds(a.pts), rectFor), undefined, { shape: info });
 	}
 
 	/** arrows attached to these strokes (and not among them) */
@@ -1371,6 +1431,7 @@ export class InkEngine {
 	private shapeFrom(x0: number, y0: number, x1: number, y1: number): Stroke {
 		if (this.shapeKind === "rect") return this.store.create(this.color, this.size, new Float32Array([x0, y0, x1, y1]), undefined, { shape: { kind: "rect" } });
 		const info: ArrowInfo = { kind: "arrow", heads: this.shapeKind === "line" ? 0 : 1, bend: 0 };
+		if (this.shapeKind === "arrow" && this.elbowArrows) info.elbow = true;
 		const ta = this.targetAt(x0, y0), tb = this.targetAt(x1, y1);
 		if (ta) info.a = anchorIn(ta, x0, y0);
 		if (tb && tb !== ta) info.b = anchorIn(tb, x1, y1);
@@ -1417,7 +1478,8 @@ export class InkEngine {
 
 	/** where the arrow's handles are: start, end, middle of the curve */
 	private arrowHandles(a: Stroke): [number, number][] {
-		return [[a.pts[0], a.pts[1]], [a.pts[4], a.pts[5]], arrowPoint(a, 0.5)];
+		const e = arrowEnds(a.pts);
+		return [[e[0], e[1]], [e[2], e[3]], arrowPoint(a, 0.5)];
 	}
 
 	private arrowHandleAt(a: Stroke, sx: number, sy: number): "a" | "b" | "m" | null {
@@ -1441,18 +1503,29 @@ export class InkEngine {
 
 	/** the arrow with one handle dragged to (wx, wy): an end follows and attaches to the box under it; the middle bends it */
 	private editedArrow(a: Stroke, which: "a" | "b" | "m", wx: number, wy: number): Stroke {
-		const i = a.shape as ArrowInfo, p = a.pts;
-		if (which === "m") {
-			const [A, B] = arrowAims(a, this.rectFor);
-			return this.rerouted(a, this.rectFor, { ...i, bend: bendThrough(A, B, wx, wy) });
-		}
+		const i = a.shape as ArrowInfo, p = arrowEnds(a.pts);
+		if (which === "m") return this.rerouted(a, this.rectFor, { ...i, bend: bendFor(a, this.rectFor, wx, wy) });
 		const info: ArrowInfo = { ...i };
 		const other = which === "a" ? i.b : i.a;
 		const t = this.targetAt(wx, wy);
 		const bind: Bind | undefined = t && t.uid !== other?.id ? anchorIn(t, wx, wy) : undefined;
 		if (which === "a") { if (bind) info.a = bind; else delete info.a; } else { if (bind) info.b = bind; else delete info.b; }
-		const ends = which === "a" ? [wx, wy, p[4], p[5]] : [p[0], p[1], wx, wy];
+		const ends = which === "a" ? [wx, wy, p[2], p[3]] : [p[0], p[1], wx, wy];
 		return this.store.create(a.color, a.size, routeArrow(info, ends, this.rectFor), undefined, { shape: info });
+	}
+
+	/** the selected arrow: right angles ↔ curve (one undo step); new arrows follow the last choice */
+	toggleElbow(): boolean {
+		const a = this.selectedArrow();
+		if (!a) return false;
+		const i = a.shape as ArrowInfo, info: ArrowInfo = { ...i, bend: 0 };
+		if (i.elbow) delete info.elbow; else info.elbow = true;
+		this.elbowArrows = !!info.elbow;
+		const n = this.rerouted(a, this.rectFor, info);
+		this.removeStrokes([a]); this.addStrokes([n]);
+		this.push({ type: "swap", removed: [a], added: [n] });
+		this.setSelection([n]);
+		return true;
 	}
 
 	private endArrowEdit() {
@@ -1655,7 +1728,8 @@ export class InkEngine {
 		const added = strokes.map((s) => {
 			const p = new Float32Array(s.pts.length);
 			for (let i = 0; i < p.length; i += 2) { p[i] = ax + (s.pts[i] - ax) * k; p[i + 1] = ay + (s.pts[i + 1] - ay) * k; }
-			const shape: ShapeInfo | undefined = s.shape?.kind === "arrow" ? { ...s.shape, bend: s.shape.bend * k } : s.shape;
+			const shape: ShapeInfo | undefined = s.shape?.kind === "arrow" ? { ...s.shape, bend: s.shape.bend * k }
+				: s.shape?.kind === "rect" && s.shape.text ? { ...s.shape, fs: labelSize(s) * k } : s.shape;
 			return this.store.create(s.color, s.link ? s.size : s.size * k, p, s.link && { ...s.link }, { shape, uid: s.uid });
 		});
 		this.removeStrokes(strokes);
