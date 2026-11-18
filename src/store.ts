@@ -46,6 +46,7 @@ export interface Bind { id: number; x: number; y: number; }
  */
 export type ShapeInfo =
 	| { kind: "rect"; text?: string; fs?: number }
+	| { kind: "text"; text: string; fs: number; wrap?: boolean }
 	| { kind: "arrow"; heads: 0 | 1 | 2; bend: number; a?: Bind; b?: Bind; elbow?: boolean };
 
 export type ArrowInfo = Extract<ShapeInfo, { kind: "arrow" }>;
@@ -59,7 +60,7 @@ export function rectOf(s: Stroke): Rect {
 }
 
 /** can an arrow attach to it */
-export function isTarget(s: Stroke) { return !!s.link || s.shape?.kind === "rect"; }
+export function isTarget(s: Stroke) { return !!s.link || s.shape?.kind === "rect" || s.shape?.kind === "text"; }
 
 export function headLength(size: number) { return 10 + size * 2.2; }
 
@@ -109,7 +110,7 @@ export function bendFor(s: Stroke, rectFor: (id: number) => Rect | null, px: num
 /** points along a shape's outline (rect: closed loop with edge midpoints; arrow: 24 pieces of the curve) */
 export function shapePoly(s: Stroke): Float32Array {
 	if (s.poly) return s.poly;
-	if (s.shape?.kind === "rect") {
+	if (s.shape?.kind === "rect" || s.shape?.kind === "text") {
 		const r = rectOf(s), mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
 		s.poly = new Float32Array([r.x0, r.y0, mx, r.y0, r.x1, r.y0, r.x1, my, r.x1, r.y1, mx, r.y1, r.x0, r.y1, r.x0, my, r.x0, r.y0]);
 	} else if (isElbow(s)) {
@@ -212,8 +213,27 @@ export const LABEL_LINE = 1.3;
 /** a box's label font size: as saved, or from the box's line width (tldraw's label sizes for s / m / l / xl) */
 export function labelSize(s: Stroke): number {
 	const sh = s.shape;
-	if (sh?.kind === "rect" && sh.fs) return sh.fs;
+	if ((sh?.kind === "rect" || sh?.kind === "text") && sh.fs) return sh.fs;
 	return s.size <= 3 ? 18 : s.size <= 4.5 ? 22 : s.size <= 6 ? 26 : 32;
+}
+
+let measure: CanvasRenderingContext2D | null = null;
+/**
+ * Free text's box: as wide as its widest line (or `width` when wrapped), as tall as its lines. Measured with a canvas;
+ * without one (tests) a rough estimate.
+ */
+export function textBox(x0: number, y0: number, text: string, fs: number, width?: number): Float32Array {
+	if (!measure && typeof createEl === "function") measure = createEl("canvas").getContext("2d");
+	let lines: string[], w: number;
+	if (measure) {
+		measure.font = `${fs}px ${LABEL_FONT}`;
+		lines = width ? wrapLabel(measure, text, Math.max(fs, width)) : text.split("\n");
+		w = width ?? Math.max(0, ...lines.map((l) => measure!.measureText(l).width));
+	} else {
+		lines = text.split("\n");
+		w = width ?? Math.max(0, ...lines.map((l) => l.length * fs * 0.5));
+	}
+	return new Float32Array([x0, y0, x0 + w, y0 + lines.length * fs * LABEL_LINE]);
 }
 
 /** a label's lines: its own line breaks kept, each wrapped to `maxW` */
@@ -227,6 +247,16 @@ export function wrapLabel(ctx: CanvasRenderingContext2D, text: string, maxW: num
 export function paintShape(ctx: CanvasRenderingContext2D, s: Stroke, color = s.color, noText = false) {
 	ctx.lineWidth = s.size; ctx.strokeStyle = color; ctx.lineJoin = "round"; ctx.lineCap = "round";
 	const p = s.pts;
+	if (s.shape!.kind === "text") {
+		// free text (tldraw's text tool): top-left, no border; its own line breaks, wrapped to its width with `wrap`
+		if (noText) return;
+		const r = rectOf(s), sh = s.shape!;
+		ctx.font = `${sh.fs}px ${LABEL_FONT}`;
+		if (!s.lines) s.lines = sh.wrap ? wrapLabel(ctx, sh.text, Math.max(sh.fs, r.x1 - r.x0)) : sh.text.split("\n");
+		ctx.fillStyle = color; ctx.textAlign = "left"; ctx.textBaseline = "top";
+		s.lines.forEach((line, i) => ctx.fillText(line, r.x0, r.y0 + i * sh.fs * LABEL_LINE + sh.fs * (LABEL_LINE - 1) / 2));
+		return;
+	}
 	if (s.shape!.kind === "rect") {
 		const r = rectOf(s);
 		ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
@@ -611,11 +641,12 @@ export function decodePoints(b64: string): Float32Array { return decodePointByte
 export const CHUNK = 2000;
 
 /**
- * Rows in "l": a link box {"link","label","frame"?,"id"?}, a rectangle {"shape":"rect","id","t"?: typed label,"fs"?: its font size}, or an arrow
+ * Rows in "l": a link box {"link","label","frame"?,"id"?}, a rectangle {"shape":"rect","id","t"?: typed label,"fs"?: its font size},
+ * free text {"shape":"text","id","t","fs","w"?:1 (wrapped to its width)}, or an arrow
  * {"shape":"arrow","h":heads,"bend"?,"e"?:1 (elbow),"a"?:[id,x,y],"b"?:[id,x,y]} (a/b: the shape each end is attached to).
  * Shapes need data version 4: older versions refuse the note instead of drawing them as ink.
  */
-type Row = { link?: string; label?: string; frame?: number; id?: number; shape?: "rect" | "arrow"; t?: string; fs?: number; h?: number; e?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
+type Row = { link?: string; label?: string; frame?: number; id?: number; shape?: "rect" | "arrow" | "text"; t?: string; fs?: number; w?: number; h?: number; e?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
 interface ChunkLine { s: ([string, number] | [string, number, number])[]; l?: Row[]; r?: number; d: string }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -628,6 +659,7 @@ function rowOf(s: Stroke): Row | null {
 	}
 	const sh = s.shape;
 	if (!sh) return null;
+	if (sh.kind === "text") { const r: Row = { shape: "text", id: s.uid ?? 0, t: sh.text, fs: sh.fs }; if (sh.wrap) r.w = 1; return r; }
 	if (sh.kind === "rect") {
 		const r: Row = { shape: "rect", id: s.uid ?? 0 };
 		if (sh.text) { r.t = sh.text; if (sh.fs) r.fs = sh.fs; }
@@ -651,6 +683,7 @@ function extraOf(x: Row | undefined): Extra {
 		if (x.frame) link.frame = true;
 		return { link, uid };
 	}
+	if (x.shape === "text") { const sh: ShapeInfo = { kind: "text", text: x.t ?? "", fs: x.fs ?? 24 }; if (x.w) sh.wrap = true; return { shape: sh, uid }; }
 	if (x.shape === "rect") {
 		const sh: ShapeInfo = { kind: "rect" };
 		if (x.t) { sh.text = x.t; if (x.fs) sh.fs = x.fs; }
@@ -766,7 +799,7 @@ export class Store {
 		const s: Stroke = { id: this.nextId++, color, size, pts, bbox: strokeBBox(pts, size, shape), stamp: 0 };
 		if (link) s.link = link;
 		if (shape) s.shape = shape;
-		if (link || shape?.kind === "rect") s.uid = extra?.uid || newUid();
+		if (link || shape?.kind === "rect" || shape?.kind === "text") s.uid = extra?.uid || newUid();
 		return s;
 	}
 
@@ -991,7 +1024,7 @@ export function distToSegSq(px: number, py: number, ax: number, ay: number, bx: 
 }
 
 export function hitStroke(s: Stroke, x: number, y: number, r: number): boolean {
-	if (s.link) { const b = s.bbox; return x >= b.x0 - r && x <= b.x1 + r && y >= b.y0 - r && y <= b.y1 + r; }
+	if (s.link || s.shape?.kind === "text") { const b = s.link ? s.bbox : rectOf(s); return x >= b.x0 - r && x <= b.x1 + r && y >= b.y0 - r && y <= b.y1 + r; }
 	const rr = (r + s.size / 2) ** 2;
 	// a shape is hit on its outline: writing inside a box never touches the box
 	const p = s.shape ? shapePoly(s) : s.pts;

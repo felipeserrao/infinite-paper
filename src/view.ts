@@ -653,7 +653,7 @@ export class InkView extends TextFileView {
 		// shapes: box, then arrow, then line; ends dropped in a box (or link box) attach to it
 		const isShape = () => !this.handOn && this.engine.tool === "shape";
 		const KINDS: ShapeKind[] = ["rect", "arrow", "line"];
-		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch)", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
+		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch); tap an empty spot to type", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
 			() => (this.engine.shapeKind === "rect" ? 0 : 1), isShape,
 			() => {
 				if (isShape()) this.engine.shapeKind = KINDS[(KINDS.indexOf(this.engine.shapeKind) + 1) % KINDS.length];
@@ -780,7 +780,7 @@ export class InkView extends TextFileView {
 		} else if (this.engine.selection.length) {
 			const p = this.plugin();
 			const frame = this.engine.selectedFrame();
-			if (frame?.shape?.kind === "rect") btn("type", "Text", "Type a label in the box (or tap the selected box)", () => this.editBoxText(frame));
+			if (frame?.shape?.kind === "rect" || frame?.shape?.kind === "text") btn("type", "Text", "Edit the text (or tap it again)", () => this.editBoxText(frame));
 			const ar = this.engine.selectedArrow();
 			if (ar?.shape?.kind === "arrow" && ar.shape.heads) {
 				const elbow = !!ar.shape.elbow;
@@ -840,7 +840,9 @@ export class InkView extends TextFileView {
 	editBoxText(box: Stroke) {
 		if (this.labelEl || !this.engine.beginTextEdit(box)) return;
 		const ta = this.labelEl = this.contentEl.createEl("textarea", { cls: "ink-label-edit", attr: { "aria-label": "Box label", rows: "1" } });
-		ta.value = box.shape?.kind === "rect" ? box.shape.text ?? "" : "";
+		ta.value = box.shape?.kind === "rect" || box.shape?.kind === "text" ? box.shape.text ?? "" : "";
+		ta.toggleClass("is-free", box.shape?.kind === "text");
+		ta.toggleClass("is-wrap", box.shape?.kind === "text" && !!box.shape.wrap);
 		let done = false;
 		const finish = () => {
 			if (done) return;
@@ -860,7 +862,7 @@ export class InkView extends TextFileView {
 
 	/** keep the text field on its box (camera moves, typing) */
 	private placeLabelEditor() {
-		const ta = this.labelEl, b = this.engine.textEditScreen();
+		const ta = this.labelEl, b = ta && this.engine.textEditScreen(ta.value);
 		if (!ta || !b) return;
 		const w = Math.max(b.fs, b.x1 - b.x0 - 2 * b.pad);
 		ta.setCssProps({ font: `${b.fs}px ${b.font}`, "line-height": String(b.line), color: b.color, width: `${w}px` });
@@ -868,7 +870,9 @@ export class InkView extends TextFileView {
 		ta.addClass("is-measuring");
 		const h = ta.scrollHeight;
 		ta.removeClass("is-measuring");
-		ta.setCssProps({ height: `${h}px`, transform: `translate(${Math.round(b.x0 + b.pad)}px, ${Math.round((b.y0 + b.y1) / 2 - h / 2)}px)` });
+		// a box's label is centred in the box; free text grows down from its top-left
+		const top = b.free ? b.y0 : (b.y0 + b.y1) / 2 - h / 2;
+		ta.setCssProps({ height: `${h}px`, transform: `translate(${Math.round(b.x0 + b.pad)}px, ${Math.round(top)}px)` });
 	}
 
 	private nextStreamline() {

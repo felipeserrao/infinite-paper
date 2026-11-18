@@ -13,7 +13,7 @@
  * Fills, dash styles and pen pressure are dropped (most tldraw ink was solid with pressure off anyway).
  */
 import { decompressFromBase64 } from "lz-string";
-import { ArrowInfo, Bind, Rect, ShapeInfo, aimPoint, bendThrough, newUid, routeArrow } from "./store";
+import { ArrowInfo, Bind, Rect, ShapeInfo, aimPoint, bendThrough, newUid, routeArrow, textBox } from "./store";
 
 const START = "!!!_START_OF_TLDRAW_DATA__DO_NOT_CHANGE_THIS_PHRASE_!!!";
 const END = "!!!_END_OF_TLDRAW_DATA__DO_NOT_CHANGE_THIS_PHRASE_!!!";
@@ -29,6 +29,8 @@ export interface ImportedStroke { color: string; size: number; pts: Float32Array
 
 /** tldraw's label font sizes (geo shapes), by size */
 const LABEL_SIZES: Record<string, number> = { s: 18, m: 22, l: 26, xl: 32 };
+/** tldraw's text shape font sizes, by size */
+const FONT_SIZES: Record<string, number> = { s: 18, m: 24, l: 36, xl: 44 };
 export interface TldrawImport {
 	strokes: ImportedStroke[];
 	camera: { x: number; y: number; z: number } | null;
@@ -53,7 +55,7 @@ interface TLProps {
 	segments?: Segment[]; w?: number; h?: number; growY?: number; geo?: string;
 	points?: Record<string, Vec & { index?: string }>;
 	start?: Vec; end?: Vec; kind?: string; elbowMidPoint?: number; bend?: number; arrowheadStart?: string; arrowheadEnd?: string;
-	text?: string; richText?: RichText; name?: string;
+	text?: string; richText?: RichText; name?: string; autoSize?: boolean;
 	// arrow bindings
 	terminal?: string; isPrecise?: boolean; normalizedAnchor?: Vec;
 }
@@ -487,6 +489,13 @@ export function importTldraw(text: string): TldrawImport {
 			const A = (aims[0] ?? a) as [number, number], B = (aims[1] ?? b) as [number, number];
 			const shape: ShapeInfo = { kind: "arrow", heads, bend: k >= 0 ? bendThrough(A, B, mid[0], mid[1]) : 0, ...binds };
 			strokes.push({ color, size, pts: quadThrough(a, mid, b), shape });
+		} else if (s.type === "text" && textOf(p) && axisAligned(m)) {
+			// free text: same place and size; text with a set width (autoSize off) wraps to it
+			const t = textOf(p), k = p.scale || 1, fs = (FONT_SIZES[p.size ?? ""] ?? 24) * k, wrap = p.autoSize === false;
+			const shape: ShapeInfo = { kind: "text", text: t, fs };
+			if (wrap) shape.wrap = true;
+			strokes.push({ color: TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size: 2, pts: textBox(m[4], m[5], t, fs, wrap ? (p.w ?? 0) * k : undefined), shape, uid: uidOf(s.id) });
+			return;
 		} else if (s.type !== "group") {
 			skip(s.type);
 		}
