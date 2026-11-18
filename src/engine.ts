@@ -4,7 +4,7 @@ import { live } from "./settings";
 import { exp } from "./exp";
 import { TileCache, Tile, TILE, MIN_LEVEL, MAX_LEVEL, tileWorldSize } from "./tiles";
 
-export type Tool = "pen" | "eraser" | "lasso" | "shape";
+export type Tool = "pen" | "eraser" | "lasso" | "shape" | "text";
 export type ShapeKind = "rect" | "arrow" | "line";
 
 export interface Camera { x: number; y: number; z: number; }
@@ -970,7 +970,7 @@ export class InkEngine {
 			const box = e.pointerType !== "touch" ? this.linkAtWorld(wx, wy) : null;
 			this.penTap = box ? { sx: x, sy: y, box } : null;
 			if (!box) this.drawLiveStroke();
-		} else if (this.tool === "shape") {
+		} else if (this.tool === "shape" || this.tool === "text") {
 			this.draft = { x0: wx, y0: wy, sx: x, sy: y, ghost: null };
 			this.clearLive();
 		} else if (this.tool === "eraser") {
@@ -1001,7 +1001,7 @@ export class InkEngine {
 		}
 		if (this.draft) {
 			const d = this.draft;
-			d.ghost = Math.hypot(x - d.sx, y - d.sy) < 6 ? null : this.shapeFrom(d.x0, d.y0, wx, wy);
+			d.ghost = this.tool === "text" || Math.hypot(x - d.sx, y - d.sy) < 6 ? null : this.shapeFrom(d.x0, d.y0, wx, wy);
 			return;
 		}
 		if (this.moving) {
@@ -1081,9 +1081,12 @@ export class InkEngine {
 				this.push({ type: "add", strokes: [d.ghost] });
 			} else {
 				// a tap with the shape tool: select the shape under it
-				const s = this.shapeAtWorld(d.x0, d.y0, true);
-				if (s) this.selectShape(s);
-				else this.newTextAt(d.x0, d.y0); // tldraw's text tool: tap and type
+				const s = this.shapeAtWorld(d.x0, d.y0, tool !== "text");
+				if (tool === "text") {
+					// the text tool: tap a box or text to type in it, anywhere else for new text
+					if (s && (s.shape?.kind === "rect" || s.shape?.kind === "text")) { this.selectShape(s); this.onEditText(s); }
+					else this.newTextAt(d.x0, d.y0);
+				} else if (s) this.selectShape(s);
 			}
 			return;
 		}
