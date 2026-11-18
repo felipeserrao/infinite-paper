@@ -1068,7 +1068,7 @@ export class InkEngine {
 				this.push({ type: "add", strokes: [d.ghost] });
 			} else {
 				// a tap with the shape tool: select the shape under it
-				const s = this.shapeAtWorld(d.x0, d.y0);
+				const s = this.shapeAtWorld(d.x0, d.y0, true);
 				if (s) this.selectShape(s);
 			}
 			return;
@@ -1197,7 +1197,7 @@ export class InkEngine {
 		// a tap with the lasso: pick the link box under it
 		if (this.isLassoTap(poly, r)) {
 			this.drawOverlay();
-			const l = this.linkAtWorld(poly[0], poly[1]) ?? this.shapeAtWorld(poly[0], poly[1]);
+			const l = this.linkAtWorld(poly[0], poly[1]) ?? this.shapeAtWorld(poly[0], poly[1], true);
 			if (l) this.selectShape(l);
 			return;
 		}
@@ -1340,8 +1340,8 @@ export class InkEngine {
 		if (this.shapeKind === "rect") return this.store.create(this.color, this.size, new Float32Array([x0, y0, x1, y1]), undefined, { shape: { kind: "rect" } });
 		const info: ArrowInfo = { kind: "arrow", heads: this.shapeKind === "line" ? 0 : 1, bend: 0 };
 		const ta = this.targetAt(x0, y0), tb = this.targetAt(x1, y1);
-		if (ta) info.a = { id: ta.uid!, x: 0.5, y: 0.5 };
-		if (tb && tb !== ta) info.b = { id: tb.uid!, x: 0.5, y: 0.5 };
+		if (ta) info.a = anchorIn(ta, x0, y0);
+		if (tb && tb !== ta) info.b = anchorIn(tb, x1, y1);
 		return this.store.create(this.color, this.size, routeArrow(info, [x0, y0, x1, y1], this.rectFor), undefined, { shape: info });
 	}
 
@@ -1357,11 +1357,11 @@ export class InkEngine {
 		return null;
 	}
 
-	/** the shape at a world point: an arrow or box outline near it first, else the box it's inside */
-	shapeAtWorld(wx: number, wy: number): Stroke | null {
+	/** what a tap at a world point picks: an arrow or box outline near it (or with `ink`, a stroke), else the box it's inside */
+	shapeAtWorld(wx: number, wy: number, ink = false): Stroke | null {
 		const rad = 10 / this.cam.z;
 		const hits = this.store.query({ x0: wx - rad, y0: wy - rad, x1: wx + rad, y1: wy + rad });
-		for (let i = hits.length - 1; i >= 0; i--) if (hits[i].shape && hitStroke(hits[i], wx, wy, rad)) return hits[i];
+		for (let i = hits.length - 1; i >= 0; i--) if ((hits[i].shape || (ink && !hits[i].link)) && hitStroke(hits[i], wx, wy, rad)) return hits[i];
 		for (let i = hits.length - 1; i >= 0; i--) {
 			const s = hits[i];
 			if (s.shape?.kind !== "rect") continue;
@@ -1417,7 +1417,7 @@ export class InkEngine {
 		const info: ArrowInfo = { ...i };
 		const other = which === "a" ? i.b : i.a;
 		const t = this.targetAt(wx, wy);
-		const bind: Bind | undefined = t && t.uid !== other?.id ? { id: t.uid!, x: 0.5, y: 0.5 } : undefined;
+		const bind: Bind | undefined = t && t.uid !== other?.id ? anchorIn(t, wx, wy) : undefined;
 		if (which === "a") { if (bind) info.a = bind; else delete info.a; } else { if (bind) info.b = bind; else delete info.b; }
 		const ends = which === "a" ? [wx, wy, p[4], p[5]] : [p[0], p[1], wx, wy];
 		return this.store.create(a.color, a.size, routeArrow(info, ends, this.rectFor), undefined, { shape: info });
@@ -1781,3 +1781,13 @@ export class InkEngine {
 }
 
 const MIN_LINK = 80, MIN_RECT = 12;
+
+/**
+ * Where an arrow end dropped at (wx, wy) aims inside its box: that exact spot (tldraw's "precise" end, which most
+ * attached ends were), or the centre when dropped near it.
+ */
+function anchorIn(box: Stroke, wx: number, wy: number): Bind {
+	const r = rectOf(box), w = r.x1 - r.x0 || 1, h = r.y1 - r.y0 || 1;
+	const x = Math.min(1, Math.max(0, (wx - r.x0) / w)), y = Math.min(1, Math.max(0, (wy - r.y0) / h));
+	return Math.abs(x - 0.5) < 0.15 && Math.abs(y - 0.5) < 0.15 ? { id: box.uid!, x: 0.5, y: 0.5 } : { id: box.uid!, x, y };
+}
