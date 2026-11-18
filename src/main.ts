@@ -532,7 +532,7 @@ export default class InfinitePaperPlugin extends Plugin {
 
 		const fromImport = () => {
 			const st = new Store();
-			for (const s of r.strokes) st.add(st.create(s.color, s.size, s.pts, s.link));
+			for (const s of r.strokes) st.add(st.create(s.color, s.size, s.pts, s.link, s));
 			return st.serialize(r.camera ?? { x: 0, y: 0, z: 1 });
 		};
 		const file = await this.app.vault.create(path, joinMarkdown(header, data ? data() : fromImport()));

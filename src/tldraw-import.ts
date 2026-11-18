@@ -1,7 +1,9 @@
 /**
  * Read a tldraw-plugin note (```json !!!_START_OF_TLDRAW_DATA… block) and turn its freehand
- * `draw` shapes into Infinite Paper strokes. Other shapes are counted, and any text they carry
- * is returned so it can go into the new note's markdown.
+ * `draw` shapes into Infinite Paper strokes. Rectangles (with their typed labels), link boxes, arrows (attached
+ * to them, bent as drawn) and two-point lines become Infinite Paper shapes; other geo shapes, elbow arrows and
+ * rotated boxes become ink outlines. Other shapes are counted, and any text they carry is returned so it can go
+ * into the new note's markdown.
  *
  * Mapping (from tldraw 3.15 DrawShapeUtil):
  *   width   = STROKE_SIZES[size] + 1, times scale  → s 3, m 4.5, l 6, xl 11 (same as our S/M/L/XL)
@@ -11,6 +13,7 @@
  * Fills, dash styles and pen pressure are dropped (most tldraw ink was solid with pressure off anyway).
  */
 import { decompressFromBase64 } from "lz-string";
+import { ArrowInfo, Bind, Rect, ShapeInfo, aimPoint, bendThrough, newUid, routeArrow } from "./store";
 
 const START = "!!!_START_OF_TLDRAW_DATA__DO_NOT_CHANGE_THIS_PHRASE_!!!";
 const END = "!!!_END_OF_TLDRAW_DATA__DO_NOT_CHANGE_THIS_PHRASE_!!!";
@@ -22,7 +25,10 @@ export const TL_COLORS: Record<string, string> = {
 	orange: "#e16919", red: "#e03131", violet: "#ae3ec9", yellow: "#f1ac4b", white: "#ffffff",
 };
 
-export interface ImportedStroke { color: string; size: number; pts: Float32Array; link?: { target: string; label: string }; }
+export interface ImportedStroke { color: string; size: number; pts: Float32Array; link?: { target: string; label: string }; shape?: ShapeInfo; uid?: number; }
+
+/** tldraw's label font sizes (geo shapes), by size */
+const LABEL_SIZES: Record<string, number> = { s: 18, m: 22, l: 26, xl: 32 };
 export interface TldrawImport {
 	strokes: ImportedStroke[];
 	camera: { x: number; y: number; z: number } | null;
@@ -373,6 +379,21 @@ export function importTldraw(text: string): TldrawImport {
 		for (const pl of polylines) if (pl.length >= 4) strokes.push({ color, size, pts: new Float32Array(densify(pl)) });
 	};
 
+	// lasting ids for the boxes arrows can attach to, by tldraw shape id
+	const uids = new Map<string, number>();
+	const uidOf = (id: string) => { let u = uids.get(id); if (!u) uids.set(id, (u = newUid())); return u; };
+	const axisAligned = (m: M) => Math.abs(m[1]) < 1e-6 && Math.abs(m[2]) < 1e-6 && m[0] > 0 && m[3] > 0;
+	/** a tldraw shape that becomes an Infinite Paper box (rectangle or link box) */
+	const isBox = (sh: TLShape) => sh.type === "geo" && (!!linkOf(sh) || ((sh.props.geo ?? "rectangle") === "rectangle" && axisAligned(pageTransform(sh.id))));
+	/** a box's rectangle on the page */
+	const boxRect = (sh: TLShape) => {
+		const c = apply(pageTransform(sh.id), [0, 0, sh.props.w ?? 0, (sh.props.h ?? 0) + (sh.props.growY ?? 0)]);
+		return { x0: Math.min(c[0], c[2]), y0: Math.min(c[1], c[3]), x1: Math.max(c[0], c[2]), y1: Math.max(c[1], c[3]) };
+	};
+	const textOf = (p: TLProps) => (typeof p.text === "string" ? p.text : richTextToString(p.richText)).trim();
+	/** visible curve (start, control, end) of a quadratic through a, the middle point m, and b */
+	const quadThrough = (a: number[], m: number[], b: number[]) => new Float32Array([a[0], a[1], 2 * m[0] - (a[0] + b[0]) / 2, 2 * m[1] - (a[1] + b[1]) / 2, b[0], b[1]]);
+
 	const backlinks: string[] = [];
 	const linkOf = (s: TLShape): { target: string; label: string } | null => {
 		const p = s.props;
@@ -403,29 +424,73 @@ export function importTldraw(text: string): TldrawImport {
 		} else if (s.type === "geo" && linkOf(s)) {
 			// a link box ("🔗 Note" + meta.obsidianLink): an Infinite Paper link box, not ink
 			const l = linkOf(s)!, c = apply(m, [0, 0, p.w ?? 240, (p.h ?? 240) + (p.growY ?? 0)]);
-			strokes.push({ color: TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size: 3.5, pts: new Float32Array(c), link: l });
+			strokes.push({ color: TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size: 3.5, pts: new Float32Array(c), link: l, uid: uidOf(s.id) });
 			if (!backlinks.includes(`[[${l.target}]]`)) backlinks.push(`[[${l.target}]]`);
+			for (const ch of (children.get(s.id) || []).sort(byIndex)) visit(ch, m);
+			return;
+		} else if (s.type === "geo" && isBox(s)) {
+			// a rectangle: an Infinite Paper box, its label typed inside it
+			const r = boxRect(s), t = textOf(p);
+			const shape: ShapeInfo = t ? { kind: "rect", text: t, fs: (LABEL_SIZES[p.size ?? ""] ?? 22) * (p.scale || 1) } : { kind: "rect" };
+			strokes.push({ color: TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size: (STROKE_SIZES[p.size ?? ""] ?? 2) * (p.scale || 1), pts: new Float32Array([r.x0, r.y0, r.x1, r.y1]), shape, uid: uidOf(s.id) });
 			for (const ch of (children.get(s.id) || []).sort(byIndex)) visit(ch, m);
 			return;
 		} else if (s.type === "geo") {
 			outline(p, geoPolylines(p).map((pl) => apply(m, pl)));
+		} else if (s.type === "line" && Object.keys(p.points || {}).length === 2) {
+			// a straight line: an Infinite Paper line (an arrow without a head)
+			const q = apply(m, Object.values(p.points!).sort(byIndex).reduce<number[]>((o, v) => (o.push(v.x, v.y), o), []));
+			strokes.push({ color: TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size: (STROKE_SIZES[p.size ?? ""] ?? 2) * (p.scale || 1), pts: quadThrough([q[0], q[1]], [(q[0] + q[2]) / 2, (q[1] + q[3]) / 2], [q[2], q[3]]), shape: { kind: "arrow", heads: 0, bend: 0 } });
 		} else if (s.type === "line") {
 			const pts: number[] = []; for (const q of Object.values(p.points || {}).sort(byIndex)) pts.push(q.x, q.y);
 			outline(p, [apply(m, pts)]);
 		} else if (s.type === "arrow") {
-			outline(p, arrowPolylines(s, m, (side) => {
+			// an Infinite Paper arrow: same path, ends attached to the boxes they were attached to in tldraw
+			const binds: { a?: Bind; b?: Bind } = {}, aims: number[][] = [], rects = new Map<number, Rect>();
+			const body = arrowPolylines(s, m, (side) => {
 				const b = bindings.get(`${s.id}:${side}`);
 				const target = b?.toId ? shapes.get(b.toId) : undefined;
 				if (!b || !target) return null;
 				const tp = target.props, w = tp.w ?? 0, h = (tp.h ?? 0) + (tp.growY ?? 0);
 				const a = b.isPrecise && b.normalizedAnchor ? b.normalizedAnchor : { x: 0.5, y: 0.5 };
 				const tm = pageTransform(target.id);
+				if (isBox(target)) {
+					const bind = { id: uidOf(target.id), x: a.x, y: a.y };
+					if (side === "start") binds.a = bind; else binds.b = bind;
+					rects.set(bind.id, boxRect(target));
+					aims[side === "start" ? 0 : 1] = aimPoint(boxRect(target), bind);
+				}
 				return { point: apply(tm, [a.x * w, a.y * h]) as [number, number], box: apply(tm, [0, 0, w, 0, w, h, 0, h]), clip: !b.isPrecise, anchor: a };
-			}));
+			})[0];
+			const n = body.length, a = [body[0], body[1]], b = [body[n - 2], body[n - 1]];
+			const head = (h?: string) => !!h && h !== "none";
+			const heads = head(p.arrowheadEnd) ? (head(p.arrowheadStart) ? 2 : 1) : 0;
+			const color = TL_COLORS[p.color ?? ""] ?? TL_COLORS.black, size = (STROKE_SIZES[p.size ?? ""] ?? 2) * (p.scale || 1);
+			if (p.kind === "elbow") {
+				// right angles: routed the same way between the same boxes; elbowMidPoint moves the middle segment
+				const rf = (id: number) => rects.get(id) ?? null, ends = [a[0], a[1], b[0], b[1]];
+				const info: ArrowInfo = { kind: "arrow", heads, bend: 0, elbow: true, ...binds };
+				let pts = routeArrow(info, ends, rf);
+				const mid = p.elbowMidPoint ?? 0.5;
+				if (pts.length > 4 && mid !== 0.5) {
+					const horiz = Math.abs(pts[1] - pts[3]) < 1e-3, k2 = pts.length - 2;
+					info.bend = (mid - 0.5) * (horiz ? pts[k2] - pts[0] : pts[k2 + 1] - pts[1]);
+					pts = routeArrow(info, ends, rf);
+				}
+				strokes.push({ color, size, pts, shape: info });
+				for (const c of (children.get(s.id) || []).sort(byIndex)) visit(c, m);
+				return;
+			}
+			// the middle of the path: the middle sample of an arc, the midpoint of a straight arrow
+			const k = n > 4 ? Math.floor(n / 4) * 2 : -1;
+			const mid = k >= 0 ? [body[k], body[k + 1]] : [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+			const A = (aims[0] ?? a) as [number, number], B = (aims[1] ?? b) as [number, number];
+			const shape: ShapeInfo = { kind: "arrow", heads, bend: k >= 0 ? bendThrough(A, B, mid[0], mid[1]) : 0, ...binds };
+			strokes.push({ color, size, pts: quadThrough(a, mid, b), shape });
 		} else if (s.type !== "group") {
 			skip(s.type);
 		}
-		let t = (typeof p.text === "string" ? p.text : richTextToString(p.richText)).trim();
+		let t = textOf(p);
 		// tldraw-plugin link boxes: "🔗 Note name" -> a real wikilink
 		const link = t.match(/^🔗\s*(.+)$/u);
 		if (link) t = `[[${link[1].trim()}]]`;

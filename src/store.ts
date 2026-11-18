@@ -42,10 +42,11 @@ export interface Bind { id: number; x: number; y: number; }
  * Shapes never change in place: an edit makes a new stroke (undo keeps the old one), so references stay valid.
  * Arrow: heads 0 = plain line, 1 = at the end, 2 = both ends; bend = how far the middle of the curve sits off the
  * straight line between the two aimed-at points (world units, signed: which side it bulges to).
+ * Elbow (right-angle) arrows: pts are the corners of the path; bend = how far the middle segment sits off halfway.
  */
 export type ShapeInfo =
-	| { kind: "rect" }
-	| { kind: "arrow"; heads: 0 | 1 | 2; bend: number; a?: Bind; b?: Bind };
+	| { kind: "rect"; text?: string; fs?: number }
+	| { kind: "arrow"; heads: 0 | 1 | 2; bend: number; a?: Bind; b?: Bind; elbow?: boolean };
 
 export type ArrowInfo = Extract<ShapeInfo, { kind: "arrow" }>;
 
@@ -72,8 +73,38 @@ function quadAt(p: ArrayLike<number>, t: number): [number, number] {
 	return [u * u * p[0] + 2 * u * t * p[2] + t * t * p[4], u * u * p[1] + 2 * u * t * p[3] + t * t * p[5]];
 }
 
-/** a point on an arrow's visible curve (t 0..1) */
-export function arrowPoint(s: Stroke, t: number): [number, number] { return quadAt(s.pts, t); }
+/** an arrow's two visible ends: start x, y, end x, y */
+export function arrowEnds(p: ArrayLike<number>): [number, number, number, number] { const n = p.length; return [p[0], p[1], p[n - 2], p[n - 1]]; }
+
+const isElbow = (s: Stroke) => s.shape?.kind === "arrow" && !!s.shape.elbow;
+
+/** a point on an arrow's visible path (t 0..1: along the curve; for an elbow arrow, along its length) */
+export function arrowPoint(s: Stroke, t: number): [number, number] {
+	if (!isElbow(s)) return quadAt(s.pts, t);
+	const p = s.pts, n = p.length;
+	let total = 0;
+	for (let i = 2; i < n; i += 2) total += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+	let left = total * t;
+	for (let i = 2; i < n; i += 2) {
+		const L = Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+		if (left <= L && L > 0) { const k = left / L; return [p[i - 2] + (p[i] - p[i - 2]) * k, p[i - 1] + (p[i + 1] - p[i - 1]) * k]; }
+		left -= L;
+	}
+	return [p[n - 2], p[n - 1]];
+}
+
+/** an elbow arrow's path runs sideways first (else up/down first) */
+function elbowHoriz(p: ArrayLike<number>) { return p.length > 4 ? Math.abs(p[1] - p[3]) < 1e-3 : Math.abs(p[2] - p[0]) >= Math.abs(p[3] - p[1]); }
+
+/** the bend for dragging an arrow's middle handle to (px, py) */
+export function bendFor(s: Stroke, rectFor: (id: number) => Rect | null, px: number, py: number): number {
+	if (isElbow(s)) {
+		const [sx, sy, ex, ey] = arrowEnds(s.pts);
+		return elbowHoriz(s.pts) ? px - (sx + ex) / 2 : py - (sy + ey) / 2;
+	}
+	const [A, B] = arrowAims(s, rectFor);
+	return bendThrough(A, B, px, py);
+}
 
 /** points along a shape's outline (rect: closed loop with edge midpoints; arrow: 24 pieces of the curve) */
 export function shapePoly(s: Stroke): Float32Array {
@@ -81,6 +112,10 @@ export function shapePoly(s: Stroke): Float32Array {
 	if (s.shape?.kind === "rect") {
 		const r = rectOf(s), mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
 		s.poly = new Float32Array([r.x0, r.y0, mx, r.y0, r.x1, r.y0, r.x1, my, r.x1, r.y1, mx, r.y1, r.x0, r.y1, r.x0, my, r.x0, r.y0]);
+	} else if (isElbow(s)) {
+		const p = s.pts, out: number[] = [p[0], p[1]];
+		for (let i = 2; i < p.length; i += 2) for (let k = 1; k <= 6; k++) out.push(p[i - 2] + ((p[i] - p[i - 2]) * k) / 6, p[i - 1] + ((p[i + 1] - p[i - 1]) * k) / 6);
+		s.poly = new Float32Array(out);
 	} else {
 		const out: number[] = [];
 		for (let i = 0; i <= 24; i++) out.push(...quadAt(s.pts, i / 24));
@@ -101,6 +136,7 @@ export function aimPoint(r: Rect, b: Bind): [number, number] { return [r.x0 + (r
  * Returns the visible curve: start, control, end.
  */
 export function routeArrow(info: ArrowInfo, ends: ArrayLike<number>, rectFor: (id: number) => Rect | null, gap = 8): Float32Array {
+	if (info.elbow) return routeElbow(info, ends, rectFor, gap);
 	const ra = info.a ? rectFor(info.a.id) : null, rb = info.b ? rectFor(info.b.id) : null;
 	const [ax, ay] = ra ? aimPoint(ra, info.a!) : [ends[0], ends[1]];
 	const [bx, by] = rb ? aimPoint(rb, info.b!) : [ends[2], ends[3]];
@@ -130,11 +166,35 @@ export function routeArrow(info: ArrowInfo, ends: ArrayLike<number>, rectFor: (i
 	return new Float32Array([sx, sy, sx + h * ddx, sy + h * ddy, ex, ey]);
 }
 
+/**
+ * Elbow arrow: along the longer direction between the aimed-at points, out of the start box's side, across at
+ * halfway (+ bend), and into the end box's side (each with the gap). Returns the path's corners.
+ */
+function routeElbow(info: ArrowInfo, ends: ArrayLike<number>, rectFor: (id: number) => Rect | null, gap: number): Float32Array {
+	const ra = info.a ? rectFor(info.a.id) : null, rb = info.b ? rectFor(info.b.id) : null;
+	const [ax, ay] = ra ? aimPoint(ra, info.a!) : [ends[0], ends[1]];
+	const [bx, by] = rb ? aimPoint(rb, info.b!) : [ends[2], ends[3]];
+	const horiz = Math.abs(bx - ax) >= Math.abs(by - ay);
+	if (horiz) {
+		const d = bx >= ax ? 1 : -1;
+		const sx = ra ? (d > 0 ? ra.x1 : ra.x0) + d * gap : ax, ex = rb ? (d > 0 ? rb.x0 : rb.x1) - d * gap : bx;
+		if (Math.abs(ay - by) < 0.5) return new Float32Array([sx, ay, ex, ay]);
+		const mx = (sx + ex) / 2 + info.bend;
+		return new Float32Array([sx, ay, mx, ay, mx, by, ex, by]);
+	}
+	const d = by >= ay ? 1 : -1;
+	const sy = ra ? (d > 0 ? ra.y1 : ra.y0) + d * gap : ay, ey = rb ? (d > 0 ? rb.y0 : rb.y1) - d * gap : by;
+	if (Math.abs(ax - bx) < 0.5) return new Float32Array([ax, sy, ax, ey]);
+	const my = (sy + ey) / 2 + info.bend;
+	return new Float32Array([ax, sy, ax, my, bx, my, bx, ey]);
+}
+
 /** the two points an arrow aims at (attached ends: inside their shapes; free ends: the end itself) */
 export function arrowAims(s: Stroke, rectFor: (id: number) => Rect | null): [[number, number], [number, number]] {
 	const info = s.shape as ArrowInfo, p = s.pts;
 	const ra = info.a ? rectFor(info.a.id) : null, rb = info.b ? rectFor(info.b.id) : null;
-	return [ra ? aimPoint(ra, info.a!) : [p[0], p[1]], rb ? aimPoint(rb, info.b!) : [p[4], p[5]]];
+	const e = arrowEnds(p);
+	return [ra ? aimPoint(ra, info.a!) : [e[0], e[1]], rb ? aimPoint(rb, info.b!) : [e[2], e[3]]];
 }
 
 /** the bend that puts the middle of the curve through (px, py): distance off the line between the aimed-at points */
@@ -144,16 +204,48 @@ export function bendThrough(a: [number, number], b: [number, number], px: number
 	return ((px - (a[0] + b[0]) / 2) * -dy + (py - (a[1] + b[1]) / 2) * dx) / L;
 }
 
-/** draw a rectangle or arrow, in its colour or `color` (lasso hint, selection) */
-export function paintShape(ctx: CanvasRenderingContext2D, s: Stroke, color = s.color) {
+export const LABEL_FONT = `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+/** room between a box's border and its typed label */
+export const LABEL_PAD = 8;
+export const LABEL_LINE = 1.3;
+
+/** a box's label font size: as saved, or from the box's line width (tldraw's label sizes for s / m / l / xl) */
+export function labelSize(s: Stroke): number {
+	const sh = s.shape;
+	if (sh?.kind === "rect" && sh.fs) return sh.fs;
+	return s.size <= 3 ? 18 : s.size <= 4.5 ? 22 : s.size <= 6 ? 26 : 32;
+}
+
+/** a label's lines: its own line breaks kept, each wrapped to `maxW` */
+export function wrapLabel(ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] {
+	const out: string[] = [];
+	for (const para of text.split("\n")) { const l = wrapText(ctx, para, maxW); out.push(...(l.length ? l : [""])); }
+	return out;
+}
+
+/** draw a rectangle or arrow, in its colour or `color` (lasso hint, selection); `noText` leaves a box's label out (being edited) */
+export function paintShape(ctx: CanvasRenderingContext2D, s: Stroke, color = s.color, noText = false) {
 	ctx.lineWidth = s.size; ctx.strokeStyle = color; ctx.lineJoin = "round"; ctx.lineCap = "round";
 	const p = s.pts;
-	if (s.shape!.kind === "rect") { const r = rectOf(s); ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0); return; }
+	if (s.shape!.kind === "rect") {
+		const r = rectOf(s);
+		ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+		const text = s.shape!.text;
+		if (!text || noText) return;
+		const fs = labelSize(s);
+		ctx.font = `${fs}px ${LABEL_FONT}`;
+		if (!s.lines) s.lines = wrapLabel(ctx, text, Math.max(fs, r.x1 - r.x0 - 2 * LABEL_PAD));
+		const lh = fs * LABEL_LINE, top = (r.y0 + r.y1) / 2 - ((s.lines.length - 1) * lh) / 2;
+		ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+		s.lines.forEach((line, i) => ctx.fillText(line, (r.x0 + r.x1) / 2, top + i * lh));
+		return;
+	}
 	if (!s.path) {
-		const path = new Path2D();
+		const path = new Path2D(), n = p.length, elbow = isElbow(s);
 		path.moveTo(p[0], p[1]);
-		path.quadraticCurveTo(p[2], p[3], p[4], p[5]);
-		const chord = Math.hypot(p[4] - p[0], p[5] - p[1]);
+		if (elbow) for (let i = 2; i < n; i += 2) path.lineTo(p[i], p[i + 1]);
+		else path.quadraticCurveTo(p[2], p[3], p[4], p[5]);
+		const chord = elbow ? Math.hypot(p[n - 2] - p[n - 4], p[n - 1] - p[n - 3]) * 2 : Math.hypot(p[4] - p[0], p[5] - p[1]);
 		const hl = Math.min(headLength(s.size), chord / 2), c = Math.cos(0.5), sn = Math.sin(0.5);
 		/** a head at (tx, ty), the curve arriving from (fx, fy) (its control point; the other end if they coincide) */
 		const head = (tx: number, ty: number, fx: number, fy: number, ox: number, oy: number) => {
@@ -165,8 +257,8 @@ export function paintShape(ctx: CanvasRenderingContext2D, s: Stroke, color = s.c
 			path.lineTo(tx - hl * (ux * c + uy * sn), ty - hl * (uy * c - ux * sn));
 		};
 		const info = s.shape as ArrowInfo;
-		if (info.heads >= 1) head(p[4], p[5], p[2], p[3], p[0], p[1]);
-		if (info.heads === 2) head(p[0], p[1], p[2], p[3], p[4], p[5]);
+		if (info.heads >= 1) head(p[n - 2], p[n - 1], p[n - 4], p[n - 3], p[0], p[1]);
+		if (info.heads === 2) head(p[0], p[1], p[2], p[3], p[n - 2], p[n - 1]);
 		s.path = path;
 	}
 	ctx.stroke(s.path);
@@ -519,11 +611,11 @@ export function decodePoints(b64: string): Float32Array { return decodePointByte
 export const CHUNK = 2000;
 
 /**
- * Rows in "l": a link box {"link","label","frame"?,"id"?}, a rectangle {"shape":"rect","id"}, or an arrow
- * {"shape":"arrow","h":heads,"bend"?,"a"?:[id,x,y],"b"?:[id,x,y]} (a/b: the shape each end is attached to).
+ * Rows in "l": a link box {"link","label","frame"?,"id"?}, a rectangle {"shape":"rect","id","t"?: typed label,"fs"?: its font size}, or an arrow
+ * {"shape":"arrow","h":heads,"bend"?,"e"?:1 (elbow),"a"?:[id,x,y],"b"?:[id,x,y]} (a/b: the shape each end is attached to).
  * Shapes need data version 4: older versions refuse the note instead of drawing them as ink.
  */
-type Row = { link?: string; label?: string; frame?: number; id?: number; shape?: "rect" | "arrow"; h?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
+type Row = { link?: string; label?: string; frame?: number; id?: number; shape?: "rect" | "arrow"; t?: string; fs?: number; h?: number; e?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
 interface ChunkLine { s: ([string, number] | [string, number, number])[]; l?: Row[]; r?: number; d: string }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -536,9 +628,14 @@ function rowOf(s: Stroke): Row | null {
 	}
 	const sh = s.shape;
 	if (!sh) return null;
-	if (sh.kind === "rect") return { shape: "rect", id: s.uid ?? 0 };
+	if (sh.kind === "rect") {
+		const r: Row = { shape: "rect", id: s.uid ?? 0 };
+		if (sh.text) { r.t = sh.text; if (sh.fs) r.fs = sh.fs; }
+		return r;
+	}
 	const r: Row = { shape: "arrow", h: sh.heads };
 	if (sh.bend) r.bend = Math.round(sh.bend * 100) / 100;
+	if (sh.elbow) r.e = 1;
 	if (sh.a) r.a = [sh.a.id, r3(sh.a.x), r3(sh.a.y)];
 	if (sh.b) r.b = [sh.b.id, r3(sh.b.x), r3(sh.b.y)];
 	return r;
@@ -554,10 +651,15 @@ function extraOf(x: Row | undefined): Extra {
 		if (x.frame) link.frame = true;
 		return { link, uid };
 	}
-	if (x.shape === "rect") return { shape: { kind: "rect" }, uid };
+	if (x.shape === "rect") {
+		const sh: ShapeInfo = { kind: "rect" };
+		if (x.t) { sh.text = x.t; if (x.fs) sh.fs = x.fs; }
+		return { shape: sh, uid };
+	}
 	if (x.shape === "arrow") {
 		const bind = (v?: [number, number, number]): Bind | undefined => v ? { id: v[0], x: v[1], y: v[2] } : undefined;
 		const sh: ShapeInfo = { kind: "arrow", heads: (x.h === 0 || x.h === 2 ? x.h : 1), bend: x.bend ?? 0 };
+		if (x.e) sh.elbow = true;
 		const a = bind(x.a), b = bind(x.b);
 		if (a) sh.a = a;
 		if (b) sh.b = b;

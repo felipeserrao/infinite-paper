@@ -92,6 +92,7 @@ export class InkView extends TextFileView {
 		};
 		this.engine.onFingerPan = () => this.maybeTouchHint();
 		this.engine.onViewChange = () => this.updateOverlays();
+		this.engine.onEditText = (box) => this.editBoxText(box);
 		// (0.9.4–0.9.8 faded the toolbars while writing; removed in 0.9.9: it flickered on every word)
 		// links open in a new tab
 		this.engine.onLinkOpen = (target) => { void this.app.workspace.openLinkText(target, this.file?.path ?? "", true); };
@@ -777,6 +778,13 @@ export class InkView extends TextFileView {
 			btn("unlink", "Unlink", "Remove the link and keep the ink", () => this.engine.unlinkSelection());
 		} else if (this.engine.selection.length) {
 			const p = this.plugin();
+			const frame = this.engine.selectedFrame();
+			if (frame?.shape?.kind === "rect") btn("type", "Text", "Type a label in the box (or tap the selected box)", () => this.editBoxText(frame));
+			const ar = this.engine.selectedArrow();
+			if (ar?.shape?.kind === "arrow" && ar.shape.heads) {
+				const elbow = !!ar.shape.elbow;
+				btn(elbow ? "spline" : "corner-down-right", elbow ? "Curve" : "Right angle", elbow ? "Make this arrow a curve" : "Make this arrow go at right angles", () => { this.engine.toggleElbow(); this.renderSelBar(); });
+			}
 			btn("link", "Link", "Link the selection to a note", () => { void this.insertLink(); });
 			const transfer = (mode: "move" | "copy") => (b: HTMLElement) => {
 				const r = b.getBoundingClientRect();
@@ -800,6 +808,7 @@ export class InkView extends TextFileView {
 	/** zoom label + selection bar position. A text update and one transform: no canvas work. */
 	private lastZoomText = "";
 	private updateOverlays() {
+		this.placeLabelEditor();
 		const t = Math.round(this.engine.cam.z * 100) + "%";
 		const pref = live.settings.preferredZoom;
 		const atPref = Math.round(this.engine.cam.z * 100) === pref;
@@ -820,6 +829,44 @@ export class InkView extends TextFileView {
 			const y = b.y0 - 52 < 8 ? b.y1 + 8 : b.y0 - 52; // below the box if there's no room above (toolbar)
 			this.selBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 		}
+	}
+
+	// ---------- typed labels: a text field over the box while typing ----------
+	private labelEl: HTMLTextAreaElement | null = null;
+
+	/** type a box's label: a text field sits over the box until it loses focus (Escape, or a tap elsewhere) */
+	editBoxText(box: Stroke) {
+		if (this.labelEl || !this.engine.beginTextEdit(box)) return;
+		const ta = this.labelEl = this.contentEl.createEl("textarea", { cls: "ink-label-edit", attr: { "aria-label": "Box label", rows: "1" } });
+		ta.value = box.shape?.kind === "rect" ? box.shape.text ?? "" : "";
+		let done = false;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			const text = ta.value;
+			this.labelEl = null;
+			ta.remove();
+			this.engine.endTextEdit(text);
+		};
+		ta.addEventListener("input", () => this.placeLabelEditor());
+		ta.addEventListener("blur", finish);
+		ta.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); ta.blur(); } });
+		this.placeLabelEditor();
+		ta.focus();
+		ta.setSelectionRange(ta.value.length, ta.value.length);
+	}
+
+	/** keep the text field on its box (camera moves, typing) */
+	private placeLabelEditor() {
+		const ta = this.labelEl, b = this.engine.textEditScreen();
+		if (!ta || !b) return;
+		const w = Math.max(b.fs, b.x1 - b.x0 - 2 * b.pad);
+		ta.setCssProps({ font: `${b.fs}px ${b.font}`, "line-height": String(b.line), color: b.color, width: `${w}px` });
+		// measure the text's height with the field collapsed
+		ta.addClass("is-measuring");
+		const h = ta.scrollHeight;
+		ta.removeClass("is-measuring");
+		ta.setCssProps({ height: `${h}px`, transform: `translate(${Math.round(b.x0 + b.pad)}px, ${Math.round((b.y0 + b.y1) / 2 - h / 2)}px)` });
 	}
 
 	private nextStreamline() {
