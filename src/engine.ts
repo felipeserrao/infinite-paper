@@ -1,9 +1,11 @@
-import { Store, Stroke, Rect, LinkInfo, LINK_BOX, LINK_BORDER, compactPoints, computeBBox, centerlinePath, getPath, hitStroke, outlineToPath, paintStroke, pointInPoly, strokeOutline, tailLag } from "./store";
+import { Store, Stroke, Rect, LinkInfo, LINK_BOX, LINK_BORDER, compactPoints, computeBBox, centerlinePath, getPath, hitStroke, outlineToPath, paintStroke, pointInPoly, strokeOutline, tailLag,
+	ArrowInfo, ShapeInfo, Bind, rectOf, isTarget, paintShape, routeArrow, arrowAims, arrowPoint, bendThrough, shapePoly, strokeBBox, newUid } from "./store";
 import { live } from "./settings";
 import { exp } from "./exp";
 import { TileCache, Tile, TILE, MIN_LEVEL, MAX_LEVEL, tileWorldSize } from "./tiles";
 
-export type Tool = "pen" | "eraser" | "lasso";
+export type Tool = "pen" | "eraser" | "lasso" | "shape";
+export type ShapeKind = "rect" | "arrow" | "line";
 
 export interface Camera { x: number; y: number; z: number; }
 
@@ -12,7 +14,8 @@ type UndoEntry =
 	| { type: "remove"; strokes: Stroke[] }
 	| { type: "move"; strokes: Stroke[]; dx: number; dy: number }
 	| { type: "style"; strokes: Stroke[]; from: { color: string; size: number }[]; to: { color: string; size: number }[] }
-	| { type: "swap"; removed: Stroke[]; added: Stroke[] };
+	| { type: "swap"; removed: Stroke[]; added: Stroke[] }
+	| { type: "multi"; entries: UndoEntry[] };
 
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
 const ZOOM_IDLE_MS = 140;
@@ -43,6 +46,8 @@ export class InkEngine {
 	cam: Camera = { x: 0, y: 0, z: 1 };
 
 	tool: Tool = "pen";
+	/** what the shape tool draws */
+	shapeKind: ShapeKind = "rect";
 	color = "#1e1e1e";
 	size = 4.5;
 	touchDraws = false;
@@ -132,6 +137,13 @@ export class InkEngine {
 	private moveVel = { x: 0, y: 0, lx: 0, ly: 0, dir: null as null | "h" | "v" };
 	/** dragging a selected link box's corner handle: (ax, ay) is the fixed top-left corner */
 	private resizing: null | { box: Stroke; ax: number; ay: number; x: number; y: number; ghost: Stroke } = null;
+	/** shape tool: the shape being dragged out from (x0, y0); sx/sy: where it started on screen (a tap selects) */
+	private draft: null | { x0: number; y0: number; sx: number; sy: number; ghost: Stroke | null } = null;
+	/** arrows attached to shapes being moved or resized: lifted off the page, drawn following them */
+	private followers: Stroke[] = [];
+	private followGhosts: Stroke[] = [];
+	/** dragging a handle of the selected arrow: an end (re-attaches where it's dropped) or the middle (bends it) */
+	private arrowEdit: null | { arrow: Stroke; which: "a" | "b" | "m"; ghost: Stroke } = null;
 
 	// frame loop
 	private raf = 0;
@@ -479,11 +491,25 @@ export class InkEngine {
 		// selected ink stays blue (tldraw keeps it marked too); a huge selection only gets its box, to keep panning smooth
 		if (this.moving || this.selection.length <= MAX_TINTED) {
 			this.setWorldTransform(ctx, dx, dy);
-			if (this.selection.length <= MAX_TINTED) for (const s of this.selection) this.paintTinted(ctx, s, HINT_COLOR);
-			else for (const s of this.selection) paintStroke(ctx, s);
+			const list = this.arrowEdit ? [this.arrowEdit.ghost] : this.selection;
+			if (this.selection.length <= MAX_TINTED) for (const s of list) this.paintTinted(ctx, s, HINT_COLOR);
+			else for (const s of list) paintStroke(ctx, s);
 		}
 		if (this.resizing) { this.setWorldTransform(ctx); paintStroke(ctx, this.resizing.ghost); }
-		const lb = this.selectedLinkBox();
+		if (this.followGhosts.length) { this.setWorldTransform(ctx); for (const g of this.followGhosts) paintStroke(ctx, g); }
+		if (this.arrowEdit) { this.setWorldTransform(ctx); this.paintTargets(ctx, this.arrowEdit.ghost); }
+		const ar = this.selectedArrow();
+		if (ar) {
+			// handles: both ends (drag to re-attach) and the middle (drag to bend)
+			const g = this.arrowEdit?.ghost ?? ar;
+			ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+			for (const [wx, wy] of this.arrowHandles(g)) {
+				ctx.beginPath(); ctx.arc(wx * this.cam.z + this.cam.x + (this.arrowEdit ? 0 : dx * this.cam.z), wy * this.cam.z + this.cam.y + (this.arrowEdit ? 0 : dy * this.cam.z), 8, 0, Math.PI * 2);
+				ctx.fillStyle = "#ffffff"; ctx.fill();
+				ctx.lineWidth = 2; ctx.strokeStyle = "#3b82f6"; ctx.stroke();
+			}
+		}
+		const lb = this.selectedFrame();
 		if (lb) {
 			// resize handle: bottom-right corner of the box (ink selections have none: it got in the way of moving)
 			const r = this.resizing ? { x1: this.resizing.x, y1: this.resizing.y } : rectOf(lb);
@@ -508,6 +534,8 @@ export class InkEngine {
 			const r = rectOf(s);
 			ctx.lineWidth = 3 / this.cam.z; ctx.strokeStyle = color;
 			ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+		} else if (s.shape) {
+			paintShape(ctx, s, color);
 		} else if (exp.centerline) {
 			if (!s.cpath) s.cpath = centerlinePath(s.pts, s.size, true, s.smooth);
 			ctx.strokeStyle = color; ctx.lineWidth = s.size; ctx.lineCap = "round"; ctx.lineJoin = "round";
@@ -636,6 +664,29 @@ export class InkEngine {
 		if (!this.eraserAt || this.drawPointer !== null) return;
 		this.eraserAt = null; this.eraserTrail = [];
 		this.drawEraser();
+	}
+
+	/** shape tool: the shape being dragged out, and the shapes its arrow ends would attach to */
+	private drawDraft() {
+		const ctx = this.liveCtx;
+		this.clearLive();
+		const g = this.draft?.ghost;
+		if (!g) return;
+		this.setWorldTransform(ctx);
+		this.paintTargets(ctx, g);
+		paintShape(ctx, g);
+	}
+
+	/** outline (blue) the shapes an arrow is attached to */
+	private paintTargets(ctx: CanvasRenderingContext2D, arrow: Stroke) {
+		const info = arrow.shape?.kind === "arrow" ? arrow.shape : null;
+		if (!info) return;
+		ctx.lineWidth = 3 / this.cam.z; ctx.strokeStyle = HINT_COLOR; ctx.globalAlpha = 0.6;
+		for (const b of [info.a, info.b]) {
+			const r = b && this.rectFor(b.id);
+			if (r) ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+		}
+		ctx.globalAlpha = 1;
 	}
 
 	private drawLasso() {
@@ -888,7 +939,10 @@ export class InkEngine {
 		const [wx, wy] = this.toWorld(x, y);
 		// a selection (lasso, or a link box picked with a pencil tap): handle = resize, inside = move
 		if (this.tool !== "eraser" && this.selection.length && this.selBox) {
-			const box = this.selectedLinkBox();
+			const ar = this.selectedArrow();
+			const h = ar && this.arrowHandleAt(ar, x, y);
+			if (ar && h) { this.beginArrowEdit(ar, h); return; }
+			const box = this.selectedFrame();
 			if (box && this.onHandle(box, x, y)) { this.beginResize(box); return; }
 			const b = this.selBox;
 			if (wx >= b.x0 && wx <= b.x1 && wy >= b.y0 && wy <= b.y1) { this.moveVel = { x: 0, y: 0, lx: x, ly: y, dir: null }; this.beginMove(wx, wy); return; }
@@ -903,6 +957,9 @@ export class InkEngine {
 			const box = e.pointerType !== "touch" ? this.linkAtWorld(wx, wy) : null;
 			this.penTap = box ? { sx: x, sy: y, box } : null;
 			if (!box) this.drawLiveStroke();
+		} else if (this.tool === "shape") {
+			this.draft = { x0: wx, y0: wy, sx: x, sy: y, ghost: null };
+			this.clearLive();
 		} else if (this.tool === "eraser") {
 			this.erased = [];
 			this.eraserAt = [x, y]; this.eraserTrail = [x, y];
@@ -916,10 +973,22 @@ export class InkEngine {
 	private drawMove(x: number, y: number) {
 		const [wx, wy] = this.toWorld(x, y);
 		if (this.resizing) {
-			const r = this.resizing;
-			r.x = Math.max(r.ax + MIN_LINK, wx); r.y = Math.max(r.ay + MIN_LINK, wy);
+			const r = this.resizing, min = r.box.link ? MIN_LINK : MIN_RECT;
+			r.x = Math.max(r.ax + min, wx); r.y = Math.max(r.ay + min, wy);
 			r.ghost = this.ghostBox(r.box, r.ax, r.ay, r.x, r.y);
 			this.selBox = r.ghost.bbox;
+			const g = r.ghost, uid = r.box.uid;
+			this.followGhosts = this.followers.map((f) => this.rerouted(f, (id) => (id === uid ? rectOf(g) : this.rectFor(id))));
+			return;
+		}
+		if (this.arrowEdit) {
+			this.arrowEdit.ghost = this.editedArrow(this.arrowEdit.arrow, this.arrowEdit.which, wx, wy);
+			this.selBox = this.arrowEdit.ghost.bbox;
+			return;
+		}
+		if (this.draft) {
+			const d = this.draft;
+			d.ghost = Math.hypot(x - d.sx, y - d.sy) < 6 ? null : this.shapeFrom(d.x0, d.y0, wx, wy);
 			return;
 		}
 		if (this.moving) {
@@ -932,6 +1001,7 @@ export class InkEngine {
 				else if (Math.abs(v.x) > Math.abs(v.y) * 1.3) v.dir = "v";
 			}
 			this.moving.dx = wx - this.moving.sx; this.moving.dy = wy - this.moving.sy;
+			if (this.followers.length) this.followGhosts = this.followers.map((f) => this.rerouted(f, this.movedRectFor(this.moving!.dx, this.moving!.dy)));
 			return;
 		}
 		if (this.tool === "pen") {
@@ -963,7 +1033,8 @@ export class InkEngine {
 	private lastRecorded: [number, number] = [0, 0];
 
 	private drawMoveEnd() {
-		if (this.moving || this.resizing) this.drawOverlay();
+		if (this.moving || this.resizing || this.arrowEdit) this.drawOverlay();
+		else if (this.draft) this.drawDraft();
 		else if (this.tool === "pen") { if (!this.penTap) this.scheduleLive(); }
 		else if (this.tool === "lasso") { this.drawLasso(); this.updateHint(); }
 		else if (this.tool === "eraser") this.drawEraser();
@@ -972,7 +1043,8 @@ export class InkEngine {
 	private cancelDraw() {
 		this.onWriting(false);
 		this.penTap = null;
-		if (this.tool === "eraser" || this.moving || this.resizing) this.endDraw();
+		if (this.tool === "eraser" || this.moving || this.resizing || this.arrowEdit) this.endDraw();
+		this.draft = null;
 		this.drawPointer = null; this.drawPointerType = "";
 		this.livePts = []; this.lassoPts = [];
 		this.clearHint();
@@ -985,7 +1057,22 @@ export class InkEngine {
 		this.onWriting(false);
 		this.drawPointer = null; this.drawPointerType = "";
 		if (this.resizing) { this.endResize(); return; }
+		if (this.arrowEdit) { this.endArrowEdit(); return; }
 		if (this.moving) { this.endMove(); return; }
+		if (this.draft) {
+			const d = this.draft;
+			this.draft = null;
+			this.clearLive();
+			if (d.ghost) {
+				this.addStrokes([d.ghost]);
+				this.push({ type: "add", strokes: [d.ghost] });
+			} else {
+				// a tap with the shape tool: select the shape under it
+				const s = this.shapeAtWorld(d.x0, d.y0);
+				if (s) this.selectShape(s);
+			}
+			return;
+		}
 		if (tool === "pen") {
 			window.cancelAnimationFrame(this.liveRaf); this.liveRaf = 0;
 			const dur = (performance.now() - this.perf.strokeStart) / 1000;
@@ -1110,8 +1197,8 @@ export class InkEngine {
 		// a tap with the lasso: pick the link box under it
 		if (this.isLassoTap(poly, r)) {
 			this.drawOverlay();
-			const l = this.linkAtWorld(poly[0], poly[1]);
-			if (l) this.selectLink(l);
+			const l = this.linkAtWorld(poly[0], poly[1]) ?? this.shapeAtWorld(poly[0], poly[1]);
+			if (l) this.selectShape(l);
 			return;
 		}
 		this.setSelection(this.strokesInPoly(poly, r));
@@ -1126,8 +1213,9 @@ export class InkEngine {
 				continue;
 			}
 			let inside = 0, total = 0;
-			const step = Math.max(2, Math.floor(s.pts.length / 40) * 2);
-			for (let i = 0; i < s.pts.length; i += step) { total++; if (pointInPoly(s.pts[i], s.pts[i + 1], poly)) inside++; }
+			const p = s.shape ? shapePoly(s) : s.pts;
+			const step = Math.max(2, Math.floor(p.length / 40) * 2);
+			for (let i = 0; i < p.length; i += step) { total++; if (pointInPoly(p[i], p[i + 1], poly)) inside++; }
 			if (inside / total >= 0.5) sel.push(s);
 		}
 		return sel;
@@ -1146,6 +1234,7 @@ export class InkEngine {
 		this.moving = { sx: wx, sy: wy, dx: 0, dy: 0 };
 		// lift strokes off the tiles; they ride on the overlay while dragging
 		for (const s of this.selection) this.store.remove(s);
+		this.liftFollowers(this.selection);
 		this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0;
 		const r = this.union(this.selection);
 		if (r) this.tiles.invalidate(r, this.isTileVisible);
@@ -1156,10 +1245,191 @@ export class InkEngine {
 	private endMove() {
 		const m = this.moving!;
 		this.moving = null;
+		this.landFollowers();
 		for (const s of this.selection) this.store.translate(s, m.dx, m.dy);
 		this.addStrokes(this.selection);
-		if (m.dx || m.dy) this.push({ type: "move", strokes: [...this.selection], dx: m.dx, dy: m.dy });
+		if (m.dx || m.dy) {
+			const move: UndoEntry = { type: "move", strokes: [...this.selection], dx: m.dx, dy: m.dy };
+			const fix = this.fixArrows(this.selection);
+			this.push(fix.removed.length ? { type: "multi", entries: [move, { type: "swap", ...fix }] } : move);
+			this.selection = this.selection.map((s) => fix.swapped.get(s) ?? s);
+		}
 		this.setSelection(this.selection);
+	}
+
+	// ---------- shapes ----------
+	/** the rectangle of a shape on the page, by lasting id */
+	private rectFor = (id: number): Rect | null => { const t = this.store.target(id); return t ? rectOf(t) : null; };
+
+	/** rectFor while the selection is lifted and dragged by (dx, dy) */
+	private movedRectFor(dx: number, dy: number) {
+		const moved = new Map<number, Stroke>();
+		for (const s of this.selection) if (s.uid) moved.set(s.uid, s);
+		return (id: number): Rect | null => {
+			const s = moved.get(id);
+			if (!s) return this.rectFor(id);
+			const r = rectOf(s);
+			return { x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy };
+		};
+	}
+
+	/** a copy of an arrow sent along its (possibly moved) shapes; `info` swaps in new settings */
+	private rerouted(a: Stroke, rectFor: (id: number) => Rect | null, info = a.shape as ArrowInfo): Stroke {
+		const p = a.pts;
+		return this.store.create(a.color, a.size, routeArrow(info, [p[0], p[1], p[4], p[5]], rectFor), undefined, { shape: info });
+	}
+
+	/** arrows attached to these strokes (and not among them) */
+	private attachedTo(strokes: Stroke[]): Stroke[] {
+		const uids = new Set<number>(), own = new Set(strokes);
+		for (const s of strokes) if (s.uid) uids.add(s.uid);
+		if (!uids.size) return [];
+		const out: Stroke[] = [];
+		for (const a of this.store.arrows) {
+			const i = a.shape as ArrowInfo;
+			if (!own.has(a) && ((i.a && uids.has(i.a.id)) || (i.b && uids.has(i.b.id)))) out.push(a);
+		}
+		return out;
+	}
+
+	/** take the arrows attached to these off the page while they're dragged; the overlay draws them following */
+	private liftFollowers(strokes: Stroke[]) {
+		this.followers = this.attachedTo(strokes);
+		this.followGhosts = [];
+		if (!this.followers.length) return;
+		for (const f of this.followers) this.store.remove(f);
+		const r = this.union(this.followers);
+		if (r) this.tiles.invalidate(r, this.isTileVisible);
+	}
+
+	/** put lifted arrows back (fixArrows then re-routes them) */
+	private landFollowers() {
+		for (const f of this.followers) this.store.add(f);
+		const r = this.union(this.followers);
+		if (r) this.tiles.invalidate(r, this.isTileVisible);
+		this.followers = []; this.followGhosts = [];
+	}
+
+	/**
+	 * Shapes changed (already on the page in their new form): arrows attached to them follow, and arrows among them let
+	 * go of shapes that didn't come along. Applied here; returns the swap for the undo step and old → new arrows.
+	 */
+	private fixArrows(changed: Stroke[]): { removed: Stroke[]; added: Stroke[]; swapped: Map<Stroke, Stroke> } {
+		const removed: Stroke[] = [], added: Stroke[] = [], swapped = new Map<Stroke, Stroke>();
+		const uids = new Set<number>();
+		for (const s of changed) if (s.uid) uids.add(s.uid);
+		for (const a of changed) {
+			const i = a.shape?.kind === "arrow" ? a.shape : null;
+			if (!i || ((!i.a || uids.has(i.a.id)) && (!i.b || uids.has(i.b.id)))) continue;
+			const info: ArrowInfo = { ...i };
+			if (i.a && !uids.has(i.a.id)) delete info.a;
+			if (i.b && !uids.has(i.b.id)) delete info.b;
+			const n = this.store.create(a.color, a.size, new Float32Array(a.pts), undefined, { shape: info });
+			removed.push(a); added.push(n); swapped.set(a, n);
+		}
+		for (const a of this.attachedTo(changed)) {
+			const n = this.rerouted(a, this.rectFor);
+			removed.push(a); added.push(n); swapped.set(a, n);
+		}
+		if (removed.length) { this.removeStrokes(removed); this.addStrokes(added); }
+		return { removed, added, swapped };
+	}
+
+	/** the shape tool's shape from (x0, y0) to (x1, y1); arrow ends inside a box or link box attach to it */
+	private shapeFrom(x0: number, y0: number, x1: number, y1: number): Stroke {
+		if (this.shapeKind === "rect") return this.store.create(this.color, this.size, new Float32Array([x0, y0, x1, y1]), undefined, { shape: { kind: "rect" } });
+		const info: ArrowInfo = { kind: "arrow", heads: this.shapeKind === "line" ? 0 : 1, bend: 0 };
+		const ta = this.targetAt(x0, y0), tb = this.targetAt(x1, y1);
+		if (ta) info.a = { id: ta.uid!, x: 0.5, y: 0.5 };
+		if (tb && tb !== ta) info.b = { id: tb.uid!, x: 0.5, y: 0.5 };
+		return this.store.create(this.color, this.size, routeArrow(info, [x0, y0, x1, y1], this.rectFor), undefined, { shape: info });
+	}
+
+	/** the topmost box or link box containing a world point */
+	private targetAt(wx: number, wy: number, not?: Stroke): Stroke | null {
+		const hits = this.store.query({ x0: wx - 1, y0: wy - 1, x1: wx + 1, y1: wy + 1 });
+		for (let i = hits.length - 1; i >= 0; i--) {
+			const s = hits[i];
+			if (s === not || !isTarget(s) || !s.uid) continue;
+			const r = rectOf(s);
+			if (wx >= r.x0 && wx <= r.x1 && wy >= r.y0 && wy <= r.y1) return s;
+		}
+		return null;
+	}
+
+	/** the shape at a world point: an arrow or box outline near it first, else the box it's inside */
+	shapeAtWorld(wx: number, wy: number): Stroke | null {
+		const rad = 10 / this.cam.z;
+		const hits = this.store.query({ x0: wx - rad, y0: wy - rad, x1: wx + rad, y1: wy + rad });
+		for (let i = hits.length - 1; i >= 0; i--) if (hits[i].shape && hitStroke(hits[i], wx, wy, rad)) return hits[i];
+		for (let i = hits.length - 1; i >= 0; i--) {
+			const s = hits[i];
+			if (s.shape?.kind !== "rect") continue;
+			const r = rectOf(s);
+			if (wx >= r.x0 && wx <= r.x1 && wy >= r.y0 && wy <= r.y1) return s;
+		}
+		return null;
+	}
+
+	/** select a shape: a box (or link box) with the ink inside it, an arrow on its own */
+	selectShape(s: Stroke) {
+		if (isTarget(s)) this.selectLink(s);
+		else this.setSelection([s]);
+	}
+
+	/** the selection is one arrow: that arrow */
+	selectedArrow(): Stroke | null {
+		const s = this.selection.length === 1 ? this.selection[0] : null;
+		return s?.shape?.kind === "arrow" ? s : null;
+	}
+
+	/** where the arrow's handles are: start, end, middle of the curve */
+	private arrowHandles(a: Stroke): [number, number][] {
+		return [[a.pts[0], a.pts[1]], [a.pts[4], a.pts[5]], arrowPoint(a, 0.5)];
+	}
+
+	private arrowHandleAt(a: Stroke, sx: number, sy: number): "a" | "b" | "m" | null {
+		const hs = this.arrowHandles(a), names = ["a", "b", "m"] as const;
+		let best: "a" | "b" | "m" | null = null, bd = 22;
+		hs.forEach(([wx, wy], i) => {
+			const d = Math.hypot(wx * this.cam.z + this.cam.x - sx, wy * this.cam.z + this.cam.y - sy);
+			if (d < bd) { bd = d; best = names[i]; }
+		});
+		return best;
+	}
+
+	private beginArrowEdit(a: Stroke, which: "a" | "b" | "m") {
+		this.arrowEdit = { arrow: a, which, ghost: a };
+		this.store.remove(a);
+		this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0;
+		this.tiles.invalidate(a.bbox, this.isTileVisible);
+		this.compose(false);
+		this.drawOverlay();
+	}
+
+	/** the arrow with one handle dragged to (wx, wy): an end follows and attaches to the box under it; the middle bends it */
+	private editedArrow(a: Stroke, which: "a" | "b" | "m", wx: number, wy: number): Stroke {
+		const i = a.shape as ArrowInfo, p = a.pts;
+		if (which === "m") {
+			const [A, B] = arrowAims(a, this.rectFor);
+			return this.rerouted(a, this.rectFor, { ...i, bend: bendThrough(A, B, wx, wy) });
+		}
+		const info: ArrowInfo = { ...i };
+		const other = which === "a" ? i.b : i.a;
+		const t = this.targetAt(wx, wy);
+		const bind: Bind | undefined = t && t.uid !== other?.id ? { id: t.uid!, x: 0.5, y: 0.5 } : undefined;
+		if (which === "a") { if (bind) info.a = bind; else delete info.a; } else { if (bind) info.b = bind; else delete info.b; }
+		const ends = which === "a" ? [wx, wy, p[4], p[5]] : [p[0], p[1], wx, wy];
+		return this.store.create(a.color, a.size, routeArrow(info, ends, this.rectFor), undefined, { shape: info });
+	}
+
+	private endArrowEdit() {
+		const e = this.arrowEdit!;
+		this.arrowEdit = null;
+		if (e.ghost === e.arrow) { this.addStrokes([e.arrow]); this.setSelection([e.arrow]); return; }
+		this.addStrokes([e.ghost]);
+		this.push({ type: "swap", removed: [e.arrow], added: [e.ghost] });
+		this.setSelection([e.ghost]);
 	}
 
 	/**
@@ -1200,10 +1470,21 @@ export class InkEngine {
 
 	/** ink brought in from another drawing, shifted by (dx, dy); undoable */
 	addFrom(strokes: Stroke[], dx: number, dy: number): Stroke[] {
+		// boxes keep their ids (arrows coming along stay attached) unless one is already on this page
+		const ids = new Map<number, number>();
+		for (const s of strokes) if (s.uid) ids.set(s.uid, this.store.target(s.uid) ? newUid() : s.uid);
+		const bind = (b?: Bind) => (b && ids.has(b.id) ? { ...b, id: ids.get(b.id)! } : undefined);
 		const out = strokes.map((s) => {
 			const p = new Float32Array(s.pts.length);
 			for (let i = 0; i < p.length; i += 2) { p[i] = s.pts[i] + dx; p[i + 1] = s.pts[i + 1] + dy; }
-			const n = this.store.create(s.color, s.size, p, s.link && { ...s.link });
+			let shape = s.shape;
+			if (shape?.kind === "arrow") {
+				const a = bind(shape.a), b = bind(shape.b);
+				shape = { kind: "arrow", heads: shape.heads, bend: shape.bend };
+				if (a) shape.a = a;
+				if (b) shape.b = b;
+			}
+			const n = this.store.create(s.color, s.size, p, s.link && { ...s.link }, { shape, uid: s.uid && ids.get(s.uid) });
 			if (s.smooth) n.smooth = true;
 			return n;
 		});
@@ -1264,6 +1545,16 @@ export class InkEngine {
 		return ok ? box : null;
 	}
 
+	/** the selection is one box or link box (plus what's inside it): that box, else null */
+	selectedFrame(): Stroke | null {
+		for (const box of this.selection) {
+			if (!isTarget(box)) continue;
+			const r = rectOf(box);
+			if (this.selection.every((s) => s === box || (s.bbox.x0 >= r.x0 && s.bbox.x1 <= r.x1 && s.bbox.y0 >= r.y0 && s.bbox.y1 <= r.y1))) return box;
+		}
+		return null;
+	}
+
 	/** all link boxes in the drawing */
 	linkBoxes(): Stroke[] {
 		const out: Stroke[] = [];
@@ -1282,13 +1573,14 @@ export class InkEngine {
 
 	private ghostBox(box: Stroke, x0: number, y0: number, x1: number, y1: number): Stroke {
 		const pts = new Float32Array([x0, y0, x1, y1]);
-		return { ...box, pts, bbox: computeBBox(pts, box.size), lines: undefined };
+		return { ...box, pts, bbox: computeBBox(pts, box.size), lines: undefined, poly: undefined };
 	}
 
 	private beginResize(box: Stroke) {
 		const r = rectOf(box);
 		this.resizing = { box, ax: r.x0, ay: r.y0, x: r.x1, y: r.y1, ghost: this.ghostBox(box, r.x0, r.y0, r.x1, r.y1) };
 		this.store.remove(box);
+		this.liftFollowers([box]);
 		this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0;
 		this.tiles.invalidate(box.bbox, this.isTileVisible);
 		this.compose(false);
@@ -1299,10 +1591,12 @@ export class InkEngine {
 		const r = this.resizing!;
 		this.resizing = null;
 		const o = rectOf(r.box);
+		this.landFollowers();
 		if (o.x1 === r.x && o.y1 === r.y) { this.addStrokes([r.box]); this.setSelection(this.selection); return; }
-		const nb = this.store.create(r.box.color, r.box.size, new Float32Array([r.ax, r.ay, r.x, r.y]), { ...r.box.link! });
+		const nb = this.store.create(r.box.color, r.box.size, new Float32Array([r.ax, r.ay, r.x, r.y]), r.box.link && { ...r.box.link }, r.box);
 		this.addStrokes([nb]);
-		this.push({ type: "swap", removed: [r.box], added: [nb] });
+		const fix = this.fixArrows([nb]);
+		this.push({ type: "swap", removed: [r.box, ...fix.removed], added: [nb, ...fix.added] });
 		this.selectLink(nb);
 	}
 
@@ -1320,19 +1614,21 @@ export class InkEngine {
 		const added = strokes.map((s) => {
 			const p = new Float32Array(s.pts.length);
 			for (let i = 0; i < p.length; i += 2) { p[i] = ax + (s.pts[i] - ax) * k; p[i + 1] = ay + (s.pts[i + 1] - ay) * k; }
-			return this.store.create(s.color, s.link ? s.size : s.size * k, p, s.link && { ...s.link });
+			const shape: ShapeInfo | undefined = s.shape?.kind === "arrow" ? { ...s.shape, bend: s.shape.bend * k } : s.shape;
+			return this.store.create(s.color, s.link ? s.size : s.size * k, p, s.link && { ...s.link }, { shape, uid: s.uid });
 		});
 		this.removeStrokes(strokes);
 		this.addStrokes(added);
-		this.push({ type: "swap", removed: strokes, added });
-		this.setSelection(added);
+		const fix = this.fixArrows(added);
+		this.push({ type: "swap", removed: [...strokes, ...fix.removed], added: [...added, ...fix.added] });
+		this.setSelection(added.map((s) => fix.swapped.get(s) ?? s));
 		return true;
 	}
 
 	/** point link boxes at another note (one undo step); returns the new boxes, the selection follows */
 	relink(boxes: Stroke[], link: LinkInfo): Stroke[] {
 		if (!boxes.length) return [];
-		const added = boxes.map((b) => this.store.create(b.color, b.size, new Float32Array(b.pts), { ...link, frame: b.link?.frame }));
+		const added = boxes.map((b) => this.store.create(b.color, b.size, new Float32Array(b.pts), { ...link, frame: b.link?.frame }, { uid: b.uid }));
 		const sel = this.selection;
 		this.removeStrokes(boxes);
 		this.addStrokes(added);
@@ -1397,7 +1693,7 @@ export class InkEngine {
 		this.removeStrokes(strokes);
 		strokes.forEach((s, i) => {
 			const st = styles[i];
-			if (st.size !== s.size && !s.link) { s.size = st.size; s.bbox = computeBBox(s.pts, s.size); s.path = undefined; s.cpath = undefined; }
+			if (st.size !== s.size && !s.link) { s.size = st.size; s.bbox = strokeBBox(s.pts, s.size, s.shape); s.path = undefined; s.cpath = undefined; }
 			s.color = st.color;
 		});
 		this.addStrokes(strokes);
@@ -1443,6 +1739,7 @@ export class InkEngine {
 		this.apply(e, false); this.undoStack.push(e);
 	}
 	private apply(e: UndoEntry, inverse: boolean) {
+		if (e.type === "multi") { for (const x of inverse ? [...e.entries].reverse() : e.entries) this.apply(x, inverse); return; }
 		if (e.type === "add") inverse ? this.removeStrokes(e.strokes) : this.addStrokes(e.strokes);
 		else if (e.type === "remove") inverse ? this.addStrokes(e.strokes) : this.removeStrokes(e.strokes);
 		else if (e.type === "style") this.setStyles(e.strokes, inverse ? e.from : e.to);
@@ -1483,10 +1780,4 @@ export class InkEngine {
 	}
 }
 
-const MIN_LINK = 80;
-
-/** a link box's rectangle (its two stored corners, in any order) */
-function rectOf(s: Stroke): Rect {
-	const p = s.pts;
-	return { x0: Math.min(p[0], p[2]), y0: Math.min(p[1], p[3]), x1: Math.max(p[0], p[2]), y1: Math.max(p[1], p[3]) };
-}
+const MIN_LINK = 80, MIN_RECT = 12;
