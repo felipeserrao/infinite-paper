@@ -579,6 +579,7 @@ export class InkView extends TextFileView {
 	}
 
 	private renderSplits() {
+		this.textBtn?.toggleClass("is-active", !this.handOn && this.engine.tool === "text");
 		for (const { b, mode, active } of this.splits) {
 			const m = mode();
 			b.toggleClass("is-idle", !active());
@@ -594,6 +595,7 @@ export class InkView extends TextFileView {
 
 	private sizeLabel = "M";
 	private penNib: SVGElement | null = null;
+	private textBtn: HTMLElement | null = null;
 	/** the shape button's second half: arrow or line, whichever the shape tool gives */
 	private shapeHalf: HTMLElement | null = null;
 
@@ -606,7 +608,7 @@ export class InkView extends TextFileView {
 	private setSize(label: string) {
 		const sz = SIZES.find(([l]) => l === label)![1];
 		if (this.engine.restyleSelection({ size: sz })) { this.sizeLabel = label; this.renderSplits(); return; } // resize the selected ink instead
-		this.engine.size = sz; this.sizeLabel = label; this.setTool(this.engine.tool === "shape" ? "shape" : "pen");
+		this.engine.size = sz; this.sizeLabel = label; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
 		// L / XL live in the "more" menu: mark the menu button while one of them is the size
 		this.buttons.get("more")?.toggleClass("is-active", label === "L" || label === "XL");
 	}
@@ -617,7 +619,7 @@ export class InkView extends TextFileView {
 		this.colorIdx = idx;
 		// with ink selected: recolour it and keep the selection; otherwise pick the pen colour
 		if (this.engine.restyleSelection({ color: c })) { this.renderSplits(); return; }
-		this.engine.color = c; this.setTool(this.engine.tool === "shape" ? "shape" : "pen");
+		this.engine.color = c; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
 	}
 
 	private buildToolbar() {
@@ -644,21 +646,24 @@ export class InkView extends TextFileView {
 			() => { if (isLasso()) this.engine.boxSelect = !this.engine.boxSelect; this.setTool("lasso"); }).addClass("is-tool");
 		this.splitBtn(bar, "color", "Colour: black / red (tap again to switch)", [scribble(COLORS[0][0]), scribble(COLORS[1][0])],
 			() => (this.colorIdx ? 1 : 0), () => true,
-			() => this.setColor(this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.selection.length ? 1 - this.colorIdx : this.colorIdx));
+			() => this.setColor(this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? 1 - this.colorIdx : this.colorIdx));
 		this.splitBtn(bar, "size", "Size: S / M (tap again to switch)", [weight(1.6), weight(3.6)],
 			() => (this.sizeLabel === "S" ? 0 : 1), () => this.sizeLabel === "S" || this.sizeLabel === "M",
 			() => this.setSize(this.sizeLabel === "S" || this.sizeLabel === "M"
-				? (this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.selection.length ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel)
+				? (this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel)
 				: "S"));
 		// shapes: box, then arrow, then line; ends dropped in a box (or link box) attach to it
 		const isShape = () => !this.handOn && this.engine.tool === "shape";
 		const KINDS: ShapeKind[] = ["rect", "arrow", "line"];
-		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch); tap an empty spot to type", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
+		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch)", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
 			() => (this.engine.shapeKind === "rect" ? 0 : 1), isShape,
 			() => {
 				if (isShape()) this.engine.shapeKind = KINDS[(KINDS.indexOf(this.engine.shapeKind) + 1) % KINDS.length];
 				this.setTool("shape");
 			}).addClass("is-tool");
+		// text: tap anywhere to type, or tap a box or text to type in it
+		this.textBtn = this.btn(bar, "text", "Text: tap anywhere to type, or tap a box to type in it", "type", () => this.setTool("text"));
+		this.textBtn.addClass("is-tool");
 		this.buildHand(acts);
 		this.btn(acts, "undo", "Undo", "undo-2", () => this.engine.undo());
 		this.btn(acts, "pageline", "Add page line", "separator-vertical", () => this.addPageLine());
