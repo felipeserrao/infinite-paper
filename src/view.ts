@@ -748,7 +748,7 @@ export class InkView extends TextFileView {
 		for (const k of this.pinKeys) this.buttons.get(k)?.toggleClass("is-pinned", pins.has(k));
 		setIcon(this.expandBtn, this.expanded ? "chevron-right" : "chevron-left");
 		this.expandBtn.setAttribute("aria-label", this.expanded ? "Fold the toolbar into the edge" : "Show all tools");
-		this.pinBtn.toggleClass("is-active", this.pinEdit);
+		setIcon(this.pinBtn, this.pinEdit ? "check" : "pin");
 		this.pinBtn.setAttribute("aria-label", this.pinEdit ? "Done choosing pins" : "Choose what stays visible: tap buttons to pin or unpin them");
 	}
 

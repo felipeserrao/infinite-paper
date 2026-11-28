@@ -205,8 +205,17 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-btn:not(.is-pinned):not(.ink-edge-tab),
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-sep { display: none; }
 .infinite-paper-view.ink-tools-collapsed .ink-links { right: 8px; top: 64px; }
+/* pin button: a round badge hanging off the open toolbar's top-left corner, so it never reads as a tool */
+.infinite-paper-view .ink-toolbar { overflow: visible; }
+.infinite-paper-view .ink-toolbar .ink-btn.ink-pinbtn {
+	position: absolute; top: -9px; left: -9px; width: 28px; height: 28px; line-height: 28px; border-radius: 50%;
+	background: #fff; border: .5px solid rgba(0,0,0,.14); box-shadow: 0 2px 6px rgba(20,24,40,.18);
+}
+.infinite-paper-view .ink-toolbar .ink-btn.ink-pinbtn svg { width: 15px; height: 15px; }
+.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn.ink-pinbtn { background: #24272c; color: #fff; box-shadow: none; }
 /* choosing pins: pinned buttons carry a dot, the others are faded */
-.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn { position: relative; }
+.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn:not(.ink-pinbtn) { position: relative; }
+.infinite-paper-view.ink-pin-edit .ink-toolbar { outline: 1.5px dashed #24272c; outline-offset: 2px; }
 .infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn:not(.is-pinned):not(.ink-edge-tab):not(.ink-pinbtn) { opacity: .3; }
 .infinite-paper-view.ink-pin-edit .ink-btn.is-pinned::after {
 	content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #24272c;
