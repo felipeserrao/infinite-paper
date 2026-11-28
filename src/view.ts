@@ -64,7 +64,7 @@ export class InkView extends TextFileView {
 		this.contentEl.addClass("infinite-paper-view");
 		this.stage = this.contentEl.createDiv({ cls: "ink-stage" });
 		this.engine = new InkEngine(this.stage);
-		this.stage.addEventListener("pointerdown", () => { this.closeMenus(); if (this.linksPopOpen) this.toggleLinksPop(false); }, { capture: true });
+		this.stage.addEventListener("pointerdown", () => { if (this.expanded) this.setExpanded(false); this.closeMenus(); if (this.linksPopOpen) this.toggleLinksPop(false); }, { capture: true });
 		this.engine.onChange = () => { if (!this.loading && !this.tldraw && this.unreadable === null) { this.setDirty(true); this.requestSave(); } };
 		this.engine.onEdit = () => {
 			if (this.loading || !this.tldraw || this.discarding) return;
@@ -471,7 +471,11 @@ export class InkView extends TextFileView {
 	private btn(parent: HTMLElement, key: string, label: string, icon: string | null, onClick: () => void) {
 		const b = parent.createEl("button", { cls: "ink-btn", attr: { "aria-label": label } });
 		if (icon) setIcon(b, icon); else b.setText(label);
-		b.addEventListener("click", (e) => { e.preventDefault(); onClick(); });
+		b.addEventListener("click", (e) => {
+			e.preventDefault();
+			if (this.pinEdit && this.pinKeys.includes(key)) { this.togglePin(key); return; } // choosing pins, not using the button
+			onClick();
+		});
 		this.buttons.set(key, b);
 		return b;
 	}
@@ -549,6 +553,7 @@ export class InkView extends TextFileView {
 		let timer = 0, held = false;
 		b.addEventListener("pointerdown", () => {
 			held = false;
+			if (this.pinEdit) return;
 			timer = window.setTimeout(() => { held = true; this.engine.panMode = true; b.addClass("is-active"); }, 250);
 		});
 		const release = () => {
@@ -558,6 +563,7 @@ export class InkView extends TextFileView {
 		b.addEventListener("pointerup", release); b.addEventListener("pointercancel", release);
 		b.addEventListener("contextmenu", (e) => e.preventDefault());
 		b.addEventListener("click", () => {
+			if (this.pinEdit) return;
 			if (held) { held = false; return; } // that was a hold, not a tap
 			this.setHand(!this.handOn);
 			if (this.handOn) this.engine.clearSelection();
@@ -698,6 +704,57 @@ export class InkView extends TextFileView {
 		});
 
 		this.renderSplits();
+		this.buildPins(bar, acts);
+	}
+
+	// ---- edge tab: the toolbar folds into the right edge, showing only the pinned buttons.
+	// The tab opens all of them; touching the page folds it again. The pin button picks what stays.
+	private pinKeys: string[] = [];
+	private expanded = false;
+	private pinEdit = false;
+	private actsEl!: HTMLElement;
+	private expandBtn!: HTMLElement;
+	private pinBtn!: HTMLElement;
+
+	private buildPins(bar: HTMLElement, acts: HTMLElement) {
+		this.actsEl = acts;
+		this.pinKeys = [...this.buttons].filter(([, b]) => b.parentElement === bar || b.parentElement === acts).map(([k]) => k);
+		this.pinBtn = this.btn(bar, "pins", "Choose what stays visible: tap buttons to pin or unpin them", "pin", () => this.setPinEdit(!this.pinEdit));
+		this.pinBtn.addClass("ink-pinbtn");
+		this.expandBtn = this.btn(bar, "expand", "Show all tools", "chevron-left", () => this.setExpanded(!this.expanded));
+		this.expandBtn.addClass("ink-edge-tab");
+		this.applyPins();
+	}
+
+	private setExpanded(on: boolean) {
+		this.expanded = on;
+		if (!on) this.pinEdit = false;
+		this.applyPins();
+	}
+
+	private setPinEdit(on: boolean) {
+		this.pinEdit = on;
+		if (on) this.expanded = true;
+		this.applyPins();
+	}
+
+	private togglePin(key: string) {
+		const s = live.settings;
+		s.pinnedTools = s.pinnedTools.includes(key) ? s.pinnedTools.filter((k) => k !== key) : [...s.pinnedTools, key];
+		void this.plugin().saveSettings();
+		this.applyPins();
+	}
+
+	private applyPins() {
+		const pins = new Set(live.settings.pinnedTools);
+		this.contentEl.toggleClass("ink-tools-collapsed", !this.expanded);
+		this.contentEl.toggleClass("ink-pin-edit", this.pinEdit);
+		for (const k of this.pinKeys) this.buttons.get(k)?.toggleClass("is-pinned", pins.has(k));
+		this.actsEl.toggleClass("is-empty", !this.pinKeys.some((k) => pins.has(k) && this.buttons.get(k)?.parentElement === this.actsEl));
+		setIcon(this.expandBtn, this.expanded ? "chevron-right" : "chevron-left");
+		this.expandBtn.setAttribute("aria-label", this.expanded ? "Fold the toolbar into the edge" : "Show all tools");
+		this.pinBtn.toggleClass("is-active", this.pinEdit);
+		this.pinBtn.setAttribute("aria-label", this.pinEdit ? "Done choosing pins" : "Choose what stays visible: tap buttons to pin or unpin them");
 	}
 
 	/** zoom chip, bottom-left: [padlock] [split number]. Zooming itself is pinch / ctrl-scroll.
