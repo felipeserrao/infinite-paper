@@ -197,14 +197,16 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 /* edge tab: folded, the tool block hugs the right edge as one column of pinned buttons plus the tab */
 .infinite-paper-view .ink-toolbar .ink-btn.ink-edge-tab { grid-column: 1 / -1; width: auto; height: 26px; line-height: 26px; opacity: .6; }
 .infinite-paper-view .ink-toolbar .ink-btn.ink-edge-tab svg { width: 18px; height: 18px; }
+/* folded = one row along the top edge, the tab on its left */
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar {
-	right: 0; grid-template-columns: 44px; border-right: none; border-top-right-radius: 0; border-bottom-right-radius: 0;
+	right: 0; display: flex; flex-direction: row; border-right: none; border-top-right-radius: 0; border-bottom-right-radius: 0;
 }
+.infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-btn.ink-edge-tab { order: -1; width: 26px; height: 44px; line-height: 44px; }
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-btn:not(.is-pinned):not(.ink-edge-tab),
 .infinite-paper-view.ink-tools-collapsed .ink-actions .ink-btn:not(.is-pinned),
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-sep,
 .infinite-paper-view.ink-tools-collapsed .ink-actions.is-empty { display: none; }
-.infinite-paper-view.ink-tools-collapsed .ink-links { right: 60px; }
+.infinite-paper-view.ink-tools-collapsed .ink-links { right: 8px; top: 64px; }
 /* choosing pins: pinned buttons carry a dot, the others are faded */
 .infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn, .infinite-paper-view.ink-pin-edit .ink-actions .ink-btn { position: relative; }
 .infinite-paper-view.ink-pin-edit .ink-btn:not(.is-pinned):not(.ink-edge-tab):not(.ink-pinbtn) { opacity: .3; }
