@@ -53,7 +53,7 @@ export const DEFAULT_SETTINGS: InkSettings = {
 	compactInk: false,
 	penMode: false,
 	moveGuides: false,
-	pinnedTools: ["pen", "lasso", "undo"],
+	pinnedTools: ["pen", "lasso"],
 };
 
 /** the plugin's current settings, for code (like the view) that has no handle on the plugin */
