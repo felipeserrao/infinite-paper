@@ -4,6 +4,7 @@ User-facing changes, newest first. Every change that reaches `main` adds a line 
 
 ## Unreleased (next: 1.2.0)
 
+- **Thin selections are easy to grab when zoomed out.** A selected line or dot used to be only a pixel or two wide on screen when zoomed out, so the pencil almost always missed it and started a new lasso instead. The selection's outline is now at least 24 px on screen, and you can grab it up to 16 px outside the outline, at any zoom.
 - **See what the lasso will pick.** While you draw a lasso or a box, the ink it would select turns blue, and stays blue once selected (as in tldraw). Very large selections (over 4,000 strokes) show only the dashed box, so panning stays smooth.
 - **Eraser shows where it is.** A circle at the pen tip shows how far the eraser reaches, with a short grey trail behind it; erased ink fades and disappears when you lift the pen. The circle also follows a hovering mouse or Apple Pencil.
 - **Alignment guides when moving (optional, Settings → Selection).** While you drag a selection, dashed lines run across the page from its edges: horizontal ones when you move it up or down, vertical ones when you move it sideways, to line it up with your other writing. The lines follow the direction you're moving and stay put while you pause to line up. Also a command: "Turn alignment guides when moving on/off".
