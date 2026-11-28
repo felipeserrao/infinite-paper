@@ -18,6 +18,8 @@ type UndoEntry =
 	| { type: "multi"; entries: UndoEntry[] };
 
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
+/** a selection is drawn at least this wide/tall on screen, and can be grabbed this far outside its outline (px) */
+const SEL_MIN_PX = 24, GRAB_MARGIN_PX = 16;
 const ZOOM_IDLE_MS = 140;
 /** two-finger gesture thresholds, in screen px (tldraw's): spread to start zooming, midpoint travel to start panning, spread to turn a pan into a zoom */
 const PINCH_ZOOM_PX = 24, PINCH_PAN_PX = 16, PAN_TO_ZOOM_PX = 64;
@@ -565,7 +567,7 @@ export class InkEngine {
 			ctx.lineWidth = 2; ctx.strokeStyle = "#3b82f6"; ctx.stroke();
 		}
 		this.setWorldTransform(ctx, dx, dy);
-		const b = this.selBox;
+		const b = this.selOutline(this.selBox);
 		ctx.lineWidth = 1.5 / this.cam.z;
 		ctx.setLineDash([6 / this.cam.z, 4 / this.cam.z]);
 		ctx.strokeStyle = "#3b82f6";
@@ -989,8 +991,9 @@ export class InkEngine {
 			if (ar && h) { this.beginArrowEdit(ar, h); return; }
 			const box = this.selectedFrame();
 			if (box && box.shape?.kind !== "text" && this.onHandle(box, x, y)) { this.beginResize(box); return; }
-			const b = this.selBox;
-			if (wx >= b.x0 && wx <= b.x1 && wy >= b.y0 && wy <= b.y1) { this.moveVel = { x: 0, y: 0, lx: x, ly: y, dir: null }; this.beginMove(wx, wy); return; }
+			// grab zone: the outline plus a margin in screen px, so a thin line can be picked up at any zoom
+			const o = this.selOutline(this.selBox), m = GRAB_MARGIN_PX / this.cam.z;
+			if (wx >= o.x0 - m && wx <= o.x1 + m && wy >= o.y0 - m && wy <= o.y1 + m) { this.moveVel = { x: 0, y: 0, lx: x, ly: y, dir: null }; this.beginMove(wx, wy); return; }
 			this.clearSelection();
 		}
 		if (this.tool !== "lasso") this.onWriting(true);
@@ -1740,6 +1743,13 @@ export class InkEngine {
 		if (this.moving) for (const s of this.selection) if (s.link && !this.store.strokes.has(s.id)) out.push(s);
 		if (this.resizing) out.push(this.resizing.box);
 		return out;
+	}
+
+	/** the selection box, widened so each side is at least SEL_MIN_PX on screen (a thin line zoomed out is ~1 px wide) */
+	private selOutline(b: Rect): Rect {
+		const min = SEL_MIN_PX / this.cam.z;
+		const px = Math.max(0, (min - (b.x1 - b.x0)) / 2), py = Math.max(0, (min - (b.y1 - b.y0)) / 2);
+		return { x0: b.x0 - px, y0: b.y0 - py, x1: b.x1 + px, y1: b.y1 + py };
 	}
 
 	/** screen point near the box's resize handle */
