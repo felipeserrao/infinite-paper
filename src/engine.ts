@@ -25,6 +25,12 @@ const ZOOM_IDLE_MS = 140;
 const PINCH_ZOOM_PX = 24, PINCH_PAN_PX = 16, PAN_TO_ZOOM_PX = 64;
 /** palm guards for finger panning: a one-finger pan starts after this many screen px; touches this soon after the pen are ignored */
 const PAN_START_PX = 10, PALM_COOLDOWN_MS = 500;
+/**
+ * palm guards for two-finger zoom (a palm often lands as two or more contacts that grow and split, which reads as a pinch):
+ * a gesture with a touch that landed this soon after the pen can pan but not zoom; a touch landing this close (px) to where
+ * the pen lifted, this soon after, is ignored; a zoom starts only once each of the two fingers has moved this far (px)
+ */
+const ZOOM_COOLDOWN_MS = 1200, PALM_NEAR_PX = 200, PALM_NEAR_MS = 1500, PINCH_EACH_PX = 6;
 const FRAME_BUDGET_MS = 7;
 /** eraser reach, in screen px (the ring around the eraser icon shows it) */
 const ERASER_PX = 8;
@@ -81,6 +87,8 @@ export class InkEngine {
 	onLinkOpen: (target: string) => void = () => {};
 	/** last pen down/up (ms): finger/palm taps right around pen use don't open links */
 	private lastPenAt = 0;
+	/** where the pen last went down or lifted (screen px): a palm lands near it */
+	private lastPenPt: [number, number] = [-1e9, -1e9];
 	/** pen went down on a link box: no ink until it moves; lifted in place = select the box */
 	private penTap: null | { sx: number; sy: number; box: Stroke } = null;
 	/** a tap on a selected box (or the selection bar) asks to type its label: the view opens a text field */
@@ -100,12 +108,17 @@ export class InkEngine {
 	// input state
 	private drawPointer: number | null = null;
 	private drawPointerType = "";
-	private touches = new Map<number, { x: number; y: number }>();
+	/** fingers on the page; t: when each landed */
+	private touches = new Map<number, { x: number; y: number; t: number }>();
 	/**
 	 * Touch gesture. Two fingers start "unsure" and become a pan or a zoom (tldraw's rule): a drag pans with
-	 * the zoom held still, so fingers drifting apart while scrolling don't zoom. sx/sy: start midpoint; d: start spread.
+	 * the zoom held still, so fingers drifting apart while scrolling don't zoom. sx/sy: start midpoint; d: start spread;
+	 * p0/p1: the two fingers' start points; noZoom: a touch landed right after the pen (likely a palm), so it only pans.
 	 */
-	private gesture: null | { kind: "pan" | "pinch"; mode: "unsure" | "pan" | "zoom"; sx: number; sy: number; d: number; cam: Camera; wx: number; wy: number } = null;
+	private gesture: null | {
+		kind: "pan" | "pinch"; mode: "unsure" | "pan" | "zoom"; sx: number; sy: number; d: number; cam: Camera; wx: number; wy: number;
+		p0: [number, number]; p1: [number, number]; noZoom: boolean;
+	} = null;
 	private mousePan: null | { id: number; x: number; y: number; cam: Camera } = null;
 	/** one-finger touch that may turn out to be a tap (opens a link box) */
 	private tap: null | { id: number; x: number; y: number; t: number } = null;
@@ -796,10 +809,13 @@ export class InkEngine {
 			if (!this.touchDraws) {
 				// a palm landing as the pen lifts between words never moves the page
 				// (no contact-size check: on iPad a fingertip can report as wide as a palm, which blocked all panning)
-				if (performance.now() - this.lastPenAt < PALM_COOLDOWN_MS) return;
+				const sincePen = performance.now() - this.lastPenAt;
+				if (sincePen < PALM_COOLDOWN_MS) return;
+				// moving the hand to the next line: the palm lands near where the pen lifted
+				if (sincePen < PALM_NEAR_MS && Math.hypot(x - this.lastPenPt[0], y - this.lastPenPt[1]) < PALM_NEAR_PX) return;
 			}
 			this.tap = this.touches.size === 0 ? { id: e.pointerId, x, y, t: performance.now() } : null;
-			this.touches.set(e.pointerId, { x, y });
+			this.touches.set(e.pointerId, { x, y, t: performance.now() });
 			this.capture(e.pointerId);
 			// with touch drawing on, a finger on a link box pans/taps instead of drawing
 			if (this.touchDraws && !this.panMode && this.touches.size === 1 && this.drawPointer === null && !this.linkAt(x, y)) {
@@ -819,7 +835,7 @@ export class InkEngine {
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		// pen (or mouse left): cancel any finger gesture
 		this.touches.clear(); this.gesture = null;
-		if (e.pointerType === "pen") this.onPenSeen();
+		if (e.pointerType === "pen") { this.onPenSeen(); this.lastPenPt = [x, y]; }
 		if (e.pointerType === "pen" && !this.penMode && !this.touchDraws && this.penOnly()) { this.penMode = true; this.onPenModeChange(true); }
 		if (this.drawPointer !== null) return;
 		this.capture(e.pointerId);
@@ -842,7 +858,10 @@ export class InkEngine {
 		const d = pts.length >= 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0;
 		const [wx, wy] = this.toWorld(sx, sy);
 		const kind = pts.length >= 2 ? "pinch" : "pan";
-		this.gesture = { kind, mode: "unsure", sx, sy, d, cam: { ...this.cam }, wx, wy };
+		const p0: [number, number] = [pts[0].x, pts[0].y];
+		const p1: [number, number] = pts.length >= 2 ? [pts[1].x, pts[1].y] : p0;
+		const noZoom = !this.touchDraws && pts.some((p) => p.t - this.lastPenAt < ZOOM_COOLDOWN_MS);
+		this.gesture = { kind, mode: "unsure", sx, sy, d, cam: { ...this.cam }, wx, wy, p0, p1, noZoom };
 	}
 
 	private onMove(e: PointerEvent) {
@@ -855,7 +874,8 @@ export class InkEngine {
 		}
 		if (this.touches.has(e.pointerId) && this.drawPointer !== e.pointerId) {
 			const [x, y] = this.local(e);
-			this.touches.set(e.pointerId, { x, y });
+			const t = this.touches.get(e.pointerId)!;
+			t.x = x; t.y = y;
 			if (this.tap && (this.tap.id !== e.pointerId || Math.hypot(x - this.tap.x, y - this.tap.y) > 10)) this.tap = null;
 			this.updateGesture();
 			return;
@@ -893,13 +913,15 @@ export class InkEngine {
 		let z = g.cam.z;
 		if (g.kind === "pinch" && pts.length >= 2 && g.d > 0) {
 			const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-			const canZoom = !this.zoomLocked && !this.panMode;
+			const canZoom = !this.zoomLocked && !this.panMode && !g.noZoom;
 			const spread = Math.abs(d - g.d);
+			// a real pinch moves both fingers; a palm's contacts change size and split while one stays put
+			const bothMoved = Math.min(Math.hypot(pts[0].x - g.p0[0], pts[0].y - g.p0[1]), Math.hypot(pts[1].x - g.p1[0], pts[1].y - g.p1[1])) > PINCH_EACH_PX;
 			if (g.mode === "unsure") {
-				if (canZoom && spread > PINCH_ZOOM_PX) g.mode = "zoom";
+				if (canZoom && spread > PINCH_ZOOM_PX && bothMoved) g.mode = "zoom";
 				else if (Math.hypot(sx - g.sx, sy - g.sy) > PINCH_PAN_PX) g.mode = "pan";
 				else return; // not decided yet: the view holds still
-			} else if (g.mode === "pan" && canZoom && spread > PAN_TO_ZOOM_PX) {
+			} else if (g.mode === "pan" && canZoom && spread > PAN_TO_ZOOM_PX && bothMoved) {
 				// a deliberate pinch during a pan: zoom from here, without a jump
 				g.mode = "zoom"; g.cam = { ...this.cam }; g.d = d;
 				[g.wx, g.wy] = this.toWorld(sx, sy);
@@ -913,7 +935,7 @@ export class InkEngine {
 	}
 
 	private onUp(e: PointerEvent, cancelled: boolean) {
-		if (e.pointerType === "pen") this.lastPenAt = performance.now();
+		if (e.pointerType === "pen") { this.lastPenAt = performance.now(); this.lastPenPt = this.local(e); }
 		if (this.mousePan && e.pointerId === this.mousePan.id) { this.mousePan = null; this.perf.interacting = false; this.onChange(); return; }
 		if (this.touches.has(e.pointerId) && this.drawPointer !== e.pointerId) {
 			const tap = this.tap;
