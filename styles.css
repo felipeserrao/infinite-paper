@@ -203,13 +203,11 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 }
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-btn.ink-edge-tab { order: -1; width: 26px; height: 44px; line-height: 44px; }
 .infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-btn:not(.is-pinned):not(.ink-edge-tab),
-.infinite-paper-view.ink-tools-collapsed .ink-actions .ink-btn:not(.is-pinned),
-.infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-sep,
-.infinite-paper-view.ink-tools-collapsed .ink-actions.is-empty { display: none; }
+.infinite-paper-view.ink-tools-collapsed .ink-toolbar .ink-sep { display: none; }
 .infinite-paper-view.ink-tools-collapsed .ink-links { right: 8px; top: 64px; }
 /* choosing pins: pinned buttons carry a dot, the others are faded */
-.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn, .infinite-paper-view.ink-pin-edit .ink-actions .ink-btn { position: relative; }
-.infinite-paper-view.ink-pin-edit .ink-btn:not(.is-pinned):not(.ink-edge-tab):not(.ink-pinbtn) { opacity: .3; }
+.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn { position: relative; }
+.infinite-paper-view.ink-pin-edit .ink-toolbar .ink-btn:not(.is-pinned):not(.ink-edge-tab):not(.ink-pinbtn) { opacity: .3; }
 .infinite-paper-view.ink-pin-edit .ink-btn.is-pinned::after {
 	content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #24272c;
 }
