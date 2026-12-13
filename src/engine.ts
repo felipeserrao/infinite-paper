@@ -1778,6 +1778,33 @@ export class InkEngine {
 		return { strokes, bounds: { ...bounds }, text };
 	}
 
+	/** select everything on the page; false if it's empty */
+	selectAll(): boolean {
+		if (!this.store.strokes.size) return false;
+		this.setSelection([...this.store.strokes.values()]);
+		this.requestFrame();
+		return true;
+	}
+
+	/**
+	 * The selection drawn on a white canvas (for copying it as a picture): 2 px per unit, less if that would pass
+	 * `maxPx` on the long side. Null with nothing selected, or more than `maxStrokes` (it would freeze the page).
+	 */
+	selectionCanvas(maxPx = 4096, maxStrokes = 50000): HTMLCanvasElement | null {
+		const b = this.selectionBounds();
+		if (!b || !this.selection.length || this.selection.length > maxStrokes) return null;
+		const pad = 16, w = b.x1 - b.x0 + 2 * pad, h = b.y1 - b.y0 + 2 * pad, k = Math.min(2, maxPx / Math.max(w, h));
+		const c = createEl("canvas");
+		c.width = Math.max(1, Math.ceil(w * k)); c.height = Math.max(1, Math.ceil(h * k));
+		const ctx = c.getContext("2d")!;
+		ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height);
+		ctx.setTransform(k, 0, 0, k, -(b.x0 - pad) * k, -(b.y0 - pad) * k);
+		// as on the page: pictures under everything, then in the order written
+		const order = [...this.selection].sort((s, t) => (isImage(t) ? 1 : 0) - (isImage(s) ? 1 : 0) || s.id - t.id);
+		for (const s of order) paintStroke(ctx, s);
+		return c;
+	}
+
 	/** paste copied ink in the middle of the view (or centred on `at`), selected, ready to drag into place (one undo step) */
 	pasteClip(clip: Clip, at?: [number, number]): boolean {
 		if (!clip.strokes.length) return false;
