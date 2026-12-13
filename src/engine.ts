@@ -550,6 +550,8 @@ export class InkEngine {
 		}
 		this.setWorldTransform(ctx, dx, dy);
 		const b = this.selOutline(this.selBox);
+		// a huge selection isn't tinted stroke by stroke: a light wash over its box shows it's selected, even when its edges are out of view
+		if (this.selection.length > MAX_TINTED && !this.moving) { ctx.fillStyle = "rgba(59, 130, 246, 0.1)"; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
 		ctx.lineWidth = 1.5 / this.cam.z;
 		ctx.setLineDash([6 / this.cam.z, 4 / this.cam.z]);
 		ctx.strokeStyle = "#3b82f6";

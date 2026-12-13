@@ -928,7 +928,9 @@ export class InkView extends TextFileView {
 		if (b && !hide) {
 			const w = this.stage.clientWidth, bw = this.selBar.offsetWidth || 88;
 			const x = Math.max(8, Math.min(w - bw - 8, (b.x0 + b.x1) / 2 - bw / 2));
-			const y = b.y0 - 52 < 8 ? b.y1 + 8 : b.y0 - 52; // below the box if there's no room above (toolbar)
+			// above the box; below it if there's no room above (toolbar); inside the view when the box runs past both edges
+			const h = this.stage.clientHeight;
+			const y = b.y0 - 52 >= 8 ? b.y0 - 52 : b.y1 + 8 <= h - 52 ? b.y1 + 8 : 64;
 			this.selBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 		}
 	}
@@ -974,7 +976,9 @@ export class InkView extends TextFileView {
 	/** everything on the page selected, with the lasso tool so it can be dragged */
 	selectAll() {
 		this.setTool("lasso");
-		if (!this.engine.selectAll()) new Notice("The page is empty.");
+		if (!this.engine.selectAll()) { new Notice("The page is empty."); return; }
+		const n = this.engine.selection.length;
+		new Notice(`Selected everything on the page (${n.toLocaleString()} ${n === 1 ? "item" : "items"}).`, 2500);
 	}
 
 	/** the selection as a PNG on the system clipboard (white background), to paste into other apps */
