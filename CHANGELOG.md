@@ -4,6 +4,9 @@ User-facing changes, newest first. Every change that reaches `main` adds a line 
 
 ## Unreleased (next: 1.2.2)
 
+- **A pasted picture no longer grabs the handwriting under it.** A picture pasted or inserted on top of writing came selected together with that writing, so dragging it into place dragged the writing too. Now only the new picture is selected.
+- **Pictures and link boxes stay visible while you drag them.** They used to show only a blue outline until you let go.
+
 ## 1.2.1 (2026-12-13)
 
 - Fixes for Obsidian's community directory review of 1.2.0: the field you type text into is now styled through CSS (no change in how it looks), and the compression library was updated to a version without a known advisory. Nothing changes in how the plugin works.
