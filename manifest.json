@@ -1,7 +1,7 @@
 {
 	"id": "infinite-paper",
 	"name": "Infinite Paper",
-	"version": "1.2.1",
+	"version": "1.2.2",
 	"minAppVersion": "1.8.7",
 	"description": "Handwrite notes on an endless white page, like a notebook for studying and class notes. Smooth, sharp handwriting that stays fast even in huge notebooks.",
 	"author": "Felipe Serra",
