@@ -895,7 +895,7 @@ export class InkView extends TextFileView {
 				}, { x: r.left, y: r.bottom + 4 });
 			};
 			btn("folder-input", "Move…", "Move the selection to another drawing", transfer("move"));
-			btn("clipboard-copy", "Copy", "Copy the selection: paste it here or in another drawing", () => this.copySelection());
+			btn("clipboard-copy", "Copy", "Copy for Infinite Paper: paste it here or in another drawing", () => this.copySelection());
 			btn("copy-plus", "Duplicate", "Duplicate the selection on this page", () => this.engine.duplicateSelection());
 			btn("copy", "Copy to…", "Copy the selection to another drawing", transfer("copy"));
 		}
@@ -971,7 +971,7 @@ export class InkView extends TextFileView {
 		const done = () => { held.synced = true; };
 		try { navigator.clipboard.write([new ClipboardItem(items)]).then(done, () => { if (clip.text) navigator.clipboard.writeText(clip.text).then(done, () => {}); }); }
 		catch { /* no clipboard access: the copy still pastes inside the plugin */ }
-		new Notice(`Copied ${clip.strokes.length === 1 ? "1 item" : `${clip.strokes.length} items`}. Paste with the clipboard button.`, 2500);
+		new Notice(`Copied ${clip.strokes.length === 1 ? "1 item" : `${clip.strokes.length} items`}. Paste it in this or another drawing.`, 2500);
 	}
 
 	/** everything on the page selected, with the lasso tool so it can be dragged */
@@ -1026,8 +1026,8 @@ export class InkView extends TextFileView {
 		this.toggleMenu("context", (m) => {
 			if (this.engine.selection.length) {
 				m.addItem((i) => i.setTitle("Cut").setIcon("scissors").onClick(() => { this.copySelection(); this.deleteSelection(); }));
-				m.addItem((i) => i.setTitle("Copy").setIcon("clipboard-copy").onClick(() => this.copySelection()));
-				m.addItem((i) => i.setTitle("Copy as picture").setIcon("image").onClick(() => this.copyAsPicture()));
+				m.addItem((i) => i.setTitle("Copy for Infinite Paper").setIcon("clipboard-copy").onClick(() => this.copySelection()));
+				m.addItem((i) => i.setTitle("Copy for other apps").setIcon("image").onClick(() => this.copyAsPicture()));
 				m.addItem((i) => i.setTitle("Duplicate").setIcon("copy-plus").onClick(() => this.engine.duplicateSelection()));
 				m.addItem((i) => i.setTitle("Delete").setIcon("trash-2").onClick(() => this.deleteSelection()));
 				m.addSeparator();
