@@ -607,6 +607,8 @@ export class InkEngine {
 	/** a stroke painted in one colour (lasso hint) */
 	private paintTinted(ctx: CanvasRenderingContext2D, s: Stroke, color: string) {
 		if (s.link) {
+			// while dragging it is lifted off the tiles, so the overlay has to show the picture (or the box and its label) itself
+			if (this.moving) paintStroke(ctx, s);
 			const r = rectOf(s);
 			ctx.lineWidth = 3 / this.cam.z; ctx.strokeStyle = color;
 			ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
