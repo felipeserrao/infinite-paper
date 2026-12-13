@@ -1955,7 +1955,8 @@ export class InkEngine {
 		const s = this.store.create("#000000", LINK_BORDER, new Float32Array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]), { ...link, image: true });
 		this.addStrokes([s]);
 		this.push({ type: "add", strokes: [s] });
-		this.selectLink(s);
+		// only the picture: ink it happens to land on stays where it is (selectLink would take it along)
+		this.setSelection([s]);
 		this.requestFrame();
 		return s;
 	}
