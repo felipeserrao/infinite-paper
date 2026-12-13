@@ -874,8 +874,8 @@ export class InkEngine {
 		}
 		if (e.pointerId !== this.drawPointer) {
 			if (e.pointerType === "mouse" && this.drawPointer === null) this.lastPointer = this.local(e); // hover
-			// mouse, or a pencil that reports hover (iPad M2 and later): the eraser icon follows it
-			if (this.drawPointer === null && e.pointerType !== "touch" && this.tool === "eraser" && !this.panMode) {
+			// the eraser icon follows a hovering mouse; a hovering pencil shows nothing (the circle only appears while it touches)
+			if (this.drawPointer === null && e.pointerType === "mouse" && this.tool === "eraser" && !this.panMode) {
 				this.eraserAt = this.local(e); this.eraserTrail = [];
 				this.drawEraser();
 			}
