@@ -7,6 +7,7 @@ import { compareWithTldraw, nodeRequire } from "./compare";
 import { loadExp, type Exp } from "./exp";
 import { Rect, Store, Stroke, appendRows, dataFor } from "./store";
 import { InkView, VIEW_TYPE } from "./view";
+import type { Clip } from "./engine";
 import { synthStrokes } from "./synth";
 
 /** device kind for the load diagnostic (developer mode) */
@@ -15,6 +16,8 @@ function deviceLabel() {
 }
 
 export default class InfinitePaperPlugin extends Plugin {
+	/** copied ink, kept here so it pastes into any drawing; synced: the system clipboard was replaced when it was copied */
+	clip: (Clip & { synced: boolean }) | null = null;
 	settings: InkSettings = { ...DEFAULT_SETTINGS };
 	/** load diagnostics, kept in data.json next to the settings (developer mode only) */
 	private diag: Record<string, unknown> = {};

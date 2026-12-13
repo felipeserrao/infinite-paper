@@ -17,6 +17,9 @@ type UndoEntry =
 	| { type: "swap"; removed: Stroke[]; added: Stroke[] }
 	| { type: "multi"; entries: UndoEntry[] };
 
+/** copied ink, detached from any drawing: the strokes, their bounds, and their typed words (see copySelection) */
+export interface Clip { strokes: Stroke[]; bounds: Rect; text: string }
+
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
 /** a selection is drawn at least this wide/tall on screen, and can be grabbed this far outside its outline (px) */
 const SEL_MIN_PX = 24, GRAB_MARGIN_PX = 16;
@@ -1693,6 +1696,53 @@ export class InkEngine {
 		this.setSelection(this.addFrom(this.selection, b.x1 - b.x0 + 40 / this.cam.z, 0));
 		this.requestFrame();
 		return true;
+	}
+
+	/**
+	 * The selection as detached copies (for the clipboard): they stay valid after this drawing changes or closes.
+	 * `text` is what the selection says in typed words (typed text, box labels, links), one per line.
+	 */
+	copySelection(): Clip | null {
+		const bounds = this.selectionBounds();
+		if (!this.selection.length || !bounds) return null;
+		const strokes = this.selection.map((s): Stroke => {
+			const c: Stroke = { id: 0, color: s.color, size: s.size, pts: new Float32Array(s.pts), bbox: { ...s.bbox }, stamp: 0 };
+			if (s.link) c.link = { ...s.link };
+			if (s.shape) c.shape = { ...s.shape };
+			if (s.uid) c.uid = s.uid;
+			if (s.smooth) c.smooth = true;
+			return c;
+		});
+		const text = this.selection.map((s) => (s.link ? `[[${s.link.target}]]` : s.shape?.kind === "text" || s.shape?.kind === "rect" ? s.shape.text ?? "" : "")).filter(Boolean).join("\n");
+		return { strokes, bounds: { ...bounds }, text };
+	}
+
+	/** paste copied ink in the middle of the view, selected, ready to drag into place (one undo step) */
+	pasteClip(clip: Clip): boolean {
+		if (!clip.strokes.length) return false;
+		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2), b = clip.bounds;
+		this.setSelection(this.addFrom(clip.strokes, cx - (b.x0 + b.x1) / 2, cy - (b.y0 + b.y1) / 2));
+		this.requestFrame();
+		return true;
+	}
+
+	/** pasted text becomes free text in the middle of the view, wrapped if it's wider than most of the view; selected (one undo step) */
+	insertText(text: string): Stroke | null {
+		const t = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/\s+$/, "");
+		if (!t.trim()) return null;
+		const fs = this.size <= 3 ? 18 : this.size <= 4.5 ? 24 : this.size <= 6 ? 36 : 44; // as newTextAt
+		const maxW = Math.max(fs * 8, (this.cssW * 0.7) / this.cam.z);
+		const wrap = this.textWidth(t, fs) > maxW;
+		const at = textBox(0, 0, t, fs, wrap ? maxW : undefined);
+		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2);
+		const pts = textBox(cx - (at[2] - at[0]) / 2, cy - (at[3] - at[1]) / 2, t, fs, wrap ? maxW : undefined);
+		const shape: ShapeInfo = wrap ? { kind: "text", text: t, fs, wrap: true } : { kind: "text", text: t, fs };
+		const s = this.store.create(this.color, this.size, pts, undefined, { shape });
+		this.addStrokes([s]);
+		this.push({ type: "add", strokes: [s] });
+		this.setSelection([s]);
+		this.requestFrame();
+		return s;
 	}
 
 	/** compact ink for every stroke not compact yet (one undo step); returns how many were changed */
