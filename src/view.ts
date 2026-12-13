@@ -1,6 +1,6 @@
 import { exp, saveExp, expLabel, EXP_DEFAULTS, EXP_TLDRAW, Exp } from "./exp";
 import { Menu, MenuPositionDef, Notice, TextFileView, WorkspaceLeaf, sanitizeHTMLToDom, setIcon } from "obsidian";
-import { InkEngine, ShapeKind, Tool } from "./engine";
+import { Clip, InkEngine, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
 import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, splitMarkdown } from "./mdformat";
 import { NotePicker } from "./picker";
@@ -115,6 +115,18 @@ export class InkView extends TextFileView {
 		this.scope?.register([], "Delete", () => { this.deleteSelection(); return false; });
 		this.scope?.register([], "Backspace", () => { this.deleteSelection(); return false; });
 		this.scope?.register([], "Escape", () => { this.engine.clearSelection(); return false; });
+		this.scope?.register(["Mod"], "d", () => { this.engine.duplicateSelection(); return false; });
+		// Cmd/Ctrl+C, X, V arrive as clipboard events: they carry the clipboard itself, so no permission prompt
+		const doc = this.contentEl.doc;
+		this.registerDomEvent(doc, "copy", (e) => this.onClipboardEvent(e, false));
+		this.registerDomEvent(doc, "cut", (e) => this.onClipboardEvent(e, true));
+		this.registerDomEvent(doc, "paste", (e) => {
+			if (!this.ownsClipboardEvent(e) || !e.clipboardData) return;
+			e.preventDefault();
+			const d = e.clipboardData;
+			const image = [...d.files].find((f) => f.type.startsWith("image/")) ?? null;
+			this.pasteContent({ image, text: d.getData("text/plain"), types: [...d.types], readOk: true });
+		});
 	}
 
 	async onClose() {
@@ -669,6 +681,7 @@ export class InkView extends TextFileView {
 		this.textBtn.addClass("is-tool");
 		this.buildHand(acts);
 		this.btn(acts, "undo", "Undo", "undo-2", () => this.engine.undo());
+		this.btn(acts, "paste", "Paste: copied ink, or text copied anywhere", "clipboard-paste", () => { void this.paste(); });
 		this.btn(acts, "pageline", "Add page line", "separator-vertical", () => this.addPageLine());
 		const more = this.btn(acts, "more", "More", "more-horizontal", () => {
 			const r = more.getBoundingClientRect();
@@ -815,7 +828,7 @@ export class InkView extends TextFileView {
 	/**
 	 * Selection bar, above the selection:
 	 * - a link box (pencil tap): Open · Change · Delete
-	 * - ink (lasso): Link · Move… · Duplicate · Copy to… · Delete
+	 * - ink (lasso): Link · Move… · Copy · Duplicate · Copy to… · Delete
 	 */
 	private renderSelBar() {
 		const bar = this.selBar;
@@ -851,6 +864,7 @@ export class InkView extends TextFileView {
 				}, { x: r.left, y: r.bottom + 4 });
 			};
 			btn("folder-input", "Move…", "Move the selection to another drawing", transfer("move"));
+			btn("clipboard-copy", "Copy", "Copy the selection: paste it here or in another drawing", () => this.copySelection());
 			btn("copy-plus", "Duplicate", "Duplicate the selection on this page", () => this.engine.duplicateSelection());
 			btn("copy", "Copy to…", "Copy the selection to another drawing", transfer("copy"));
 		}
@@ -887,6 +901,90 @@ export class InkView extends TextFileView {
 			const y = b.y0 - 52 < 8 ? b.y1 + 8 : b.y0 - 52; // below the box if there's no room above (toolbar)
 			this.selBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 		}
+	}
+
+	// ---------- copy and paste ----------
+	// Copied ink is kept by the plugin (so it pastes into any drawing) and the system clipboard gets its typed words.
+	// Paste looks at the system clipboard first: text copied somewhere else since then becomes a text box.
+
+	/** the event is for this drawing: it's the active view and the focus isn't in a text field */
+	private ownsClipboardEvent(e: ClipboardEvent) {
+		const n = e.target as Node | null, t = n?.instanceOf(HTMLElement) ? n : null;
+		if (t && (t.isContentEditable || t.instanceOf(HTMLInputElement) || t.instanceOf(HTMLTextAreaElement))) return false;
+		return this.app.workspace.getActiveViewOfType(InkView) === this;
+	}
+
+	private onClipboardEvent(e: ClipboardEvent, cut: boolean) {
+		if (!this.ownsClipboardEvent(e) || !e.clipboardData) return;
+		const clip = this.engine.copySelection();
+		if (!clip) return;
+		e.preventDefault();
+		// always write something, so what was on the clipboard before can't be mistaken for newer than this copy
+		e.clipboardData.setData("text/plain", clip.text);
+		e.clipboardData.setData("text/html", clipHtml(clip.text));
+		this.plugin().clip = { ...clip, synced: true };
+		if (cut) this.deleteSelection();
+	}
+
+	/** selection bar "Copy" */
+	copySelection() {
+		const clip = this.engine.copySelection();
+		if (!clip) return;
+		const held: Clip & { synced: boolean } = { ...clip, synced: false };
+		this.plugin().clip = held;
+		// started inside the tap (Safari requires it); if it fails, paste prefers the copied ink
+		const items: Record<string, Blob> = { "text/html": new Blob([clipHtml(clip.text)], { type: "text/html" }) };
+		if (clip.text) items["text/plain"] = new Blob([clip.text], { type: "text/plain" });
+		const done = () => { held.synced = true; };
+		try { navigator.clipboard.write([new ClipboardItem(items)]).then(done, () => { if (clip.text) navigator.clipboard.writeText(clip.text).then(done, () => {}); }); }
+		catch { /* no clipboard access: the copy still pastes inside the plugin */ }
+		new Notice(`Copied ${clip.strokes.length === 1 ? "1 item" : `${clip.strokes.length} items`}. Paste with the clipboard button.`, 2500);
+	}
+
+	/** toolbar "Paste": read the system clipboard, then paste what's newest */
+	async paste() {
+		let image: Blob | null = null, text = "", readOk = false, err = "";
+		const types: string[] = [];
+		try {
+			for (const it of await navigator.clipboard.read()) {
+				types.push(...it.types);
+				const img = it.types.find((t) => t.startsWith("image/"));
+				if (img && !image) image = await it.getType(img);
+				if (it.types.includes("text/plain")) text = await (await it.getType("text/plain")).text();
+			}
+			readOk = true;
+		} catch (e) {
+			err = String((e as Error)?.message ?? e);
+			try { text = await navigator.clipboard.readText(); readOk = true; if (text) types.push("text/plain"); }
+			catch (e2) { err += " / " + String((e2 as Error)?.message ?? e2); }
+		}
+		if (live.settings.devMode) new Notice(`Clipboard ${readOk ? "read" : "not readable"}: ${types.join(", ") || "nothing"}${err ? `\n${err}` : ""}`, 8000);
+		this.pasteContent({ image, text, types, readOk });
+	}
+
+	private pasteContent(c: { image: Blob | null; text: string; types: string[]; readOk: boolean }) {
+		if (this.tldraw) { new Notice("This tldraw note is read-only. Make a copy first."); return; }
+		if (this.unreadable !== null) return;
+		const clip = this.plugin().clip, text = c.text.trim();
+		// our copied ink is the newest thing unless the clipboard now holds other text, or a picture and no text
+		const ours = !!clip && (!clip.synced || !c.readOk || (text ? text === clip.text.trim() : !c.image));
+		if (ours && clip) { this.engine.pasteClip(clip); return; }
+		if (text) { this.pasteText(c.text); return; }
+		if (c.image) { new Notice("There's a picture on the clipboard. Pasting pictures isn't built yet."); return; }
+		new Notice(c.readOk ? "Nothing to paste. Copy ink with the lasso, or text anywhere." : "Couldn't read the clipboard. Copied ink still pastes; for outside text, allow pasting when asked.");
+	}
+
+	/** outside text: `[[a note]]` becomes a link box, anything else a text box */
+	private pasteText(raw: string) {
+		const m = /^\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]$/.exec(raw.trim());
+		const dest = m && this.file ? this.app.metadataCache.getFirstLinkpathDest(m[1].trim(), this.file.path) : null;
+		if (dest && this.file) {
+			this.engine.selectLink(this.engine.insertLink({ target: this.app.metadataCache.fileToLinktext(dest, this.file.path), label: dest.basename }));
+			return;
+		}
+		const MAX = 20000;
+		if (raw.length > MAX) new Notice(`Only the first ${MAX.toLocaleString()} characters were pasted.`);
+		this.engine.insertText(raw.slice(0, MAX));
 	}
 
 	// ---------- typed labels: a text field over the box while typing ----------
@@ -970,4 +1068,10 @@ export class InkView extends TextFileView {
 		this.perfTimer = window.setInterval(render, 500);
 		this.perfEl.onclick = () => this.engine.resetPerf();
 	}
+}
+
+/** what the system clipboard gets as rich text for copied ink: its typed words (or a blank, so the clipboard is still replaced) */
+function clipHtml(text: string): string {
+	const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+	return `<span>${esc || "&nbsp;"}</span>`;
 }
