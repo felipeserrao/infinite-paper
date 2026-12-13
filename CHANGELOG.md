@@ -2,7 +2,11 @@
 
 User-facing changes, newest first. Every change that reaches `main` adds a line under **Unreleased** (what changed and why, in a user's words). The session that publishes a release renames **Unreleased** to the version and uses it as the release notes. Older releases: see [GitHub releases](https://github.com/felipeserrao/infinite-paper/releases).
 
-## Unreleased (next: 1.2.1)
+## Unreleased (next: 1.2.2)
+
+## 1.2.1 (2026-12-13)
+
+- Fixes for Obsidian's community directory review of 1.2.0: the field you type text into is now styled through CSS (no change in how it looks), and the compression library was updated to a version without a known advisory. Nothing changes in how the plugin works.
 
 ## 1.2.0 (2026-12-13)
 
