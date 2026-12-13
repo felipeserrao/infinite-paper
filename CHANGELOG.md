@@ -4,6 +4,19 @@ User-facing changes, newest first. Every change that reaches `main` adds a line 
 
 ## Unreleased (next: 1.2.0)
 
+- **Copy and paste.** Lasso some handwriting, tap **Copy** on the selection bar, and paste it in the same drawing or another one with the new clipboard button next to Undo. With a keyboard: Cmd/Ctrl+C, X, V, plus D to duplicate and A to select everything.
+- **Pictures and screenshots.** Paste a picture from the clipboard, drag one in from another app (iPad Split View, Finder, a browser), or use ⋯ → **Insert picture…**. The picture is saved as a file where your vault keeps attachments, and the drawing links to it, so the drawing stays small and renaming the file keeps working. It sits under the ink: write on it, and what you wrote moves with it. Tap it with the lasso to select it; drag its corner to resize. The eraser never removes a picture.
+- **Paste text from anywhere.** Text copied in another app becomes typed text on the page (long text is wrapped). A copied `[[note]]` becomes a link box.
+- **Long-press menu.** Hold a finger still on the page (or right-click): Cut, Copy for Infinite Paper, Copy for other apps, Duplicate, Delete, Move to / Copy to another drawing, Paste, Insert picture, Insert link, Select all. Pressing on a box, text or picture selects it first, and what you paste or insert lands where you pressed.
+- **Copy for other apps.** Puts the selection on the clipboard as a picture (white background), to paste into messages, flashcards or any other app.
+- **Duplicate.** A button on the selection bar puts a copy right beside the selection. "Copy…" (to another drawing) is now "Copy to…".
+- **Boxes, arrows and lines.** A new shape button draws them. An arrow end dropped on a box or a link box attaches to it and follows it when it moves; drag an arrow's middle to bend it, or switch it to right angles.
+- **Typed text.** A text button: tap anywhere to type, or tap a box to type a label inside it. Text and boxes can be linked, moved, resized and recoloured like ink.
+- **tldraw import brings shapes too.** Boxes (with their labels), arrows (attached, bent or right-angle), lines and text now come in as shapes instead of being left out.
+- **Toolbar folds away.** The top toolbar folds into the edge and shows only the buttons you pin; the tab opens the rest.
+- **Fewer accidental zooms from your palm.** Two fingers don't zoom right after the pen lifts, touches near where the pen just lifted are ignored, and a zoom starts only when both fingers move.
+- **Select all is visible on a big page.** A very large selection gets a light blue wash, and the selection bar stays on screen when the selection is bigger than the view.
+- Drawings that contain shapes, typed text or pictures need this version on every device that opens them: older versions refuse a drawing with shapes rather than show it wrongly, and show a picture as a link box.
 - **Thin selections are easy to grab when zoomed out.** A selected line or dot used to be only a pixel or two wide on screen when zoomed out, so the pencil almost always missed it and started a new lasso instead. The selection's outline is now at least 24 px on screen, and you can grab it up to 16 px outside the outline, at any zoom.
 - **See what the lasso will pick.** While you draw a lasso or a box, the ink it would select turns blue, and stays blue once selected (as in tldraw). Very large selections (over 4,000 strokes) show only the dashed box, so panning stays smooth.
 - **Eraser shows where it is.** A circle at the pen tip shows how far the eraser reaches, with a short grey trail behind it; erased ink fades and disappears when you lift the pen. With a mouse the circle follows the pointer; with a pencil it shows only while the tip touches the screen, not while it hovers.
