@@ -88,6 +88,10 @@ export class InkEngine {
 	onWriting: (on: boolean) => void = () => {};
 	/** a link box was opened: finger tap (iPad) or Cmd/Ctrl+click (desktop) */
 	onLinkOpen: (target: string) => void = () => {};
+	/** a long press with a finger, or a right-click, at this screen point: the view shows the copy / paste menu */
+	onContextMenu: (sx: number, sy: number) => void = () => {};
+	/** a finger resting in place: becomes a long press unless it moves, lifts, or another finger or the pen arrives */
+	private hold: null | { id: number; x: number; y: number; timer: number } = null;
 	/** a picture's file needs loading: the view reads it and answers with setImage */
 	onNeedImage: (target: string) => void = () => {};
 	/** pictures by link target: loaded, or null while loading or when the file is missing */
@@ -126,7 +130,8 @@ export class InkEngine {
 		kind: "pan" | "pinch"; mode: "unsure" | "pan" | "zoom"; sx: number; sy: number; d: number; cam: Camera; wx: number; wy: number;
 		p0: [number, number]; p1: [number, number]; noZoom: boolean;
 	} = null;
-	private mousePan: null | { id: number; x: number; y: number; cam: Camera } = null;
+	/** menu: started with the right button, so lifting it without dragging opens the menu */
+	private mousePan: null | { id: number; x: number; y: number; cam: Camera; menu?: boolean } = null;
 	/** one-finger touch that may turn out to be a tap (opens a link box) */
 	private tap: null | { id: number; x: number; y: number; t: number } = null;
 	/** last pointer position on the canvas (CSS px): where "Insert link" puts the box */
@@ -227,7 +232,7 @@ export class InkEngine {
 		this.requestFrame();
 	}
 
-	destroy() { window.cancelAnimationFrame(this.raf); this.tiles.clear(); }
+	destroy() { window.cancelAnimationFrame(this.raf); this.endHold(); this.tiles.clear(); }
 
 	resize(w: number, h: number) {
 		this.dpr = window.devicePixelRatio || 1;
@@ -801,6 +806,7 @@ export class InkEngine {
 		const isTouch = e.pointerType === "touch";
 		this.lastPointer = [x, y];
 		if (!isTouch && e.pointerType !== "mouse") { this.lastPenAt = performance.now(); this.tap = null; }
+		this.endHold();
 
 		if (e.pointerType === "mouse" && e.button === 0 && (e.metaKey || e.ctrlKey)) {
 			const l = this.linkAt(x, y);
@@ -824,6 +830,11 @@ export class InkEngine {
 				if (sincePen < PALM_NEAR_MS && Math.hypot(x - this.lastPenPt[0], y - this.lastPenPt[1]) < PALM_NEAR_PX) return;
 			}
 			this.tap = this.touches.size === 0 ? { id: e.pointerId, x, y, t: performance.now() } : null;
+			// long press: one finger that doesn't draw, held still, with the pen away (a resting palm lands while writing)
+			if (this.touches.size === 0 && !this.touchDraws && this.drawPointer === null && performance.now() - this.lastPenAt > HOLD_PEN_QUIET_MS) {
+				const id = e.pointerId;
+				this.hold = { id, x, y, timer: window.setTimeout(() => this.fireHold(id), HOLD_MS) };
+			}
 			this.touches.set(e.pointerId, { x, y, t: performance.now() });
 			this.capture(e.pointerId);
 			// with touch drawing on, a finger on a link box pans/taps instead of drawing
@@ -836,7 +847,7 @@ export class InkEngine {
 			return;
 		}
 		if (e.pointerType === "mouse" && (e.button === 1 || e.button === 2)) {
-			this.mousePan = { id: e.pointerId, x, y, cam: { ...this.cam } };
+			this.mousePan = { id: e.pointerId, x, y, cam: { ...this.cam }, menu: e.button === 2 };
 			this.capture(e.pointerId);
 			this.perf.interacting = true;
 			return;
@@ -854,6 +865,27 @@ export class InkEngine {
 			this.tool = "eraser";
 		}
 		this.startDraw(e, x, y);
+	}
+
+	private endHold() { if (this.hold) { window.clearTimeout(this.hold.timer); this.hold = null; } }
+
+	private fireHold(id: number) {
+		const h = this.hold;
+		this.hold = null;
+		if (!h || h.id !== id || this.touches.size !== 1 || this.drawPointer !== null || performance.now() - this.lastPenAt < HOLD_PEN_QUIET_MS) return;
+		// the finger is still down: it no longer pans or taps
+		this.tap = null; this.gesture = null; this.perf.interacting = false;
+		this.openContextMenu(h.x, h.y);
+	}
+
+	/** the menu's target: the selection if the point is on it, else the box, text, shape or picture there (now selected), else nothing */
+	private openContextMenu(sx: number, sy: number) {
+		const [wx, wy] = this.toWorld(sx, sy), b = this.selBox && this.selOutline(this.selBox);
+		if (!(this.selection.length && b && wx >= b.x0 && wx <= b.x1 && wy >= b.y0 && wy <= b.y1)) {
+			const s = this.linkAtWorld(wx, wy) ?? this.shapeAtWorld(wx, wy, true);
+			if (s) this.selectShape(s); else this.clearSelection();
+		}
+		this.onContextMenu(sx, sy);
 	}
 
 	private startGesture() {
@@ -885,6 +917,7 @@ export class InkEngine {
 			const [x, y] = this.local(e);
 			const t = this.touches.get(e.pointerId)!;
 			t.x = x; t.y = y;
+			if (this.hold && (this.hold.id !== e.pointerId || Math.hypot(x - this.hold.x, y - this.hold.y) > HOLD_MOVE_PX)) this.endHold();
 			if (this.tap && (this.tap.id !== e.pointerId || Math.hypot(x - this.tap.x, y - this.tap.y) > 10)) this.tap = null;
 			this.updateGesture();
 			return;
@@ -945,7 +978,13 @@ export class InkEngine {
 
 	private onUp(e: PointerEvent, cancelled: boolean) {
 		if (e.pointerType === "pen") { this.lastPenAt = performance.now(); this.lastPenPt = this.local(e); }
-		if (this.mousePan && e.pointerId === this.mousePan.id) { this.mousePan = null; this.perf.interacting = false; this.onChange(); return; }
+		this.endHold();
+		if (this.mousePan && e.pointerId === this.mousePan.id) {
+			const p = this.mousePan, [mx, my] = this.local(e);
+			this.mousePan = null; this.perf.interacting = false; this.onChange();
+			if (p.menu && !cancelled && Math.hypot(mx - p.x, my - p.y) < 4) this.openContextMenu(mx, my);
+			return;
+		}
 		if (this.touches.has(e.pointerId) && this.drawPointer !== e.pointerId) {
 			const tap = this.tap;
 			this.tap = null;
@@ -1739,25 +1778,25 @@ export class InkEngine {
 		return { strokes, bounds: { ...bounds }, text };
 	}
 
-	/** paste copied ink in the middle of the view, selected, ready to drag into place (one undo step) */
-	pasteClip(clip: Clip): boolean {
+	/** paste copied ink in the middle of the view (or centred on `at`), selected, ready to drag into place (one undo step) */
+	pasteClip(clip: Clip, at?: [number, number]): boolean {
 		if (!clip.strokes.length) return false;
-		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2), b = clip.bounds;
+		const [cx, cy] = at ?? this.viewCentre(), b = clip.bounds;
 		this.setSelection(this.addFrom(clip.strokes, cx - (b.x0 + b.x1) / 2, cy - (b.y0 + b.y1) / 2));
 		this.requestFrame();
 		return true;
 	}
 
 	/** pasted text becomes free text in the middle of the view, wrapped if it's wider than most of the view; selected (one undo step) */
-	insertText(text: string): Stroke | null {
+	insertText(text: string, at?: [number, number]): Stroke | null {
 		const t = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/\s+$/, "");
 		if (!t.trim()) return null;
 		const fs = this.size <= 3 ? 18 : this.size <= 4.5 ? 24 : this.size <= 6 ? 36 : 44; // as newTextAt
 		const maxW = Math.max(fs * 8, (this.cssW * 0.7) / this.cam.z);
 		const wrap = this.textWidth(t, fs) > maxW;
-		const at = textBox(0, 0, t, fs, wrap ? maxW : undefined);
-		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2);
-		const pts = textBox(cx - (at[2] - at[0]) / 2, cy - (at[3] - at[1]) / 2, t, fs, wrap ? maxW : undefined);
+		const box = textBox(0, 0, t, fs, wrap ? maxW : undefined);
+		const [cx, cy] = at ?? this.viewCentre();
+		const pts = textBox(cx - (box[2] - box[0]) / 2, cy - (box[3] - box[1]) / 2, t, fs, wrap ? maxW : undefined);
 		const shape: ShapeInfo = wrap ? { kind: "text", text: t, fs, wrap: true } : { kind: "text", text: t, fs };
 		const s = this.store.create(this.color, this.size, pts, undefined, { shape });
 		this.addStrokes([s]);
@@ -1850,6 +1889,9 @@ export class InkEngine {
 		return l && !isImage(l) ? l : null;
 	}
 
+	/** the middle of the view, in world units: where a paste lands unless a point was picked (long press, right-click) */
+	viewCentre(): [number, number] { return this.toWorld(this.cssW / 2, this.cssH / 2); }
+
 	/** give pictures their loaded image, or ask the view to load it */
 	private needImages(pics: Stroke[]) {
 		for (const s of pics) {
@@ -1879,8 +1921,8 @@ export class InkEngine {
 	}
 
 	/** add a picture (undoable) in the middle of the view, w x h in world units; selected */
-	insertImage(link: LinkInfo, w: number, h: number): Stroke {
-		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2);
+	insertImage(link: LinkInfo, w: number, h: number, at?: [number, number]): Stroke {
+		const [cx, cy] = at ?? this.viewCentre();
 		const s = this.store.create("#000000", LINK_BORDER, new Float32Array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]), { ...link, image: true });
 		this.addStrokes([s]);
 		this.push({ type: "add", strokes: [s] });
@@ -2119,6 +2161,8 @@ export class InkEngine {
 }
 
 const MIN_LINK = 80, MIN_RECT = 12, MIN_IMAGE = 24;
+/** long press: how long a finger stays still (within HOLD_MOVE_PX), and how long the pen must have been away before it landed */
+const HOLD_MS = 550, HOLD_MOVE_PX = 8, HOLD_PEN_QUIET_MS = 1500;
 
 /**
  * Where an arrow end dropped at (wx, wy) aims inside its box: that exact spot (tldraw's "precise" end, which most
