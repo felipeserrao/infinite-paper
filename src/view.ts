@@ -1,6 +1,6 @@
 import { exp, saveExp, expLabel, EXP_DEFAULTS, EXP_TLDRAW, Exp } from "./exp";
 import { Menu, MenuPositionDef, Notice, TextFileView, WorkspaceLeaf, sanitizeHTMLToDom, setIcon } from "obsidian";
-import { InkEngine, Tool } from "./engine";
+import { InkEngine, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
 import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, splitMarkdown } from "./mdformat";
 import { NotePicker } from "./picker";
@@ -64,7 +64,7 @@ export class InkView extends TextFileView {
 		this.contentEl.addClass("infinite-paper-view");
 		this.stage = this.contentEl.createDiv({ cls: "ink-stage" });
 		this.engine = new InkEngine(this.stage);
-		this.stage.addEventListener("pointerdown", () => { this.closeMenus(); if (this.linksPopOpen) this.toggleLinksPop(false); }, { capture: true });
+		this.stage.addEventListener("pointerdown", () => { if (this.expanded) this.setExpanded(false); this.closeMenus(); if (this.linksPopOpen) this.toggleLinksPop(false); }, { capture: true });
 		this.engine.onChange = () => { if (!this.loading && !this.tldraw && this.unreadable === null) { this.setDirty(true); this.requestSave(); } };
 		this.engine.onEdit = () => {
 			if (this.loading || !this.tldraw || this.discarding) return;
@@ -92,6 +92,7 @@ export class InkView extends TextFileView {
 		};
 		this.engine.onFingerPan = () => this.maybeTouchHint();
 		this.engine.onViewChange = () => this.updateOverlays();
+		this.engine.onEditText = (box) => this.editBoxText(box);
 		// (0.9.4–0.9.8 faded the toolbars while writing; removed in 0.9.9: it flickered on every word)
 		// links open in a new tab
 		this.engine.onLinkOpen = (target) => { void this.app.workspace.openLinkText(target, this.file?.path ?? "", true); };
@@ -469,7 +470,11 @@ export class InkView extends TextFileView {
 	private btn(parent: HTMLElement, key: string, label: string, icon: string | null, onClick: () => void) {
 		const b = parent.createEl("button", { cls: "ink-btn", attr: { "aria-label": label } });
 		if (icon) setIcon(b, icon); else b.setText(label);
-		b.addEventListener("click", (e) => { e.preventDefault(); onClick(); });
+		b.addEventListener("click", (e) => {
+			e.preventDefault();
+			if (this.pinEdit && this.pinKeys.includes(key)) { this.togglePin(key); return; } // choosing pins, not using the button
+			onClick();
+		});
 		this.buttons.set(key, b);
 		return b;
 	}
@@ -577,16 +582,25 @@ export class InkView extends TextFileView {
 	}
 
 	private renderSplits() {
+		this.textBtn?.toggleClass("is-active", !this.handOn && this.engine.tool === "text");
 		for (const { b, mode, active } of this.splits) {
 			const m = mode();
 			b.toggleClass("is-idle", !active());
 			if (this.penNib) this.penNib.setAttribute("fill", this.engine.color);
+			if (this.shapeHalf && this.shapeHalf.dataset.kind !== (this.engine.shapeKind === "line" ? "line" : "arrow")) {
+				const line = this.engine.shapeKind === "line";
+				this.shapeHalf.dataset.kind = line ? "line" : "arrow";
+				setIcon(this.shapeHalf, line ? "minus" : "move-up-right");
+			}
 			b.querySelectorAll(".ink-half").forEach((h, i) => { h.toggleClass("is-on", i === m); h.toggleClass("is-off", i !== m); });
 		}
 	}
 
 	private sizeLabel = "M";
 	private penNib: SVGElement | null = null;
+	private textBtn: HTMLElement | null = null;
+	/** the shape button's second half: arrow or line, whichever the shape tool gives */
+	private shapeHalf: HTMLElement | null = null;
 
 	/** drop a page line (length from settings) and switch to lasso so it can be dragged into place */
 	addPageLine() {
@@ -597,7 +611,7 @@ export class InkView extends TextFileView {
 	private setSize(label: string) {
 		const sz = SIZES.find(([l]) => l === label)![1];
 		if (this.engine.restyleSelection({ size: sz })) { this.sizeLabel = label; this.renderSplits(); return; } // resize the selected ink instead
-		this.engine.size = sz; this.sizeLabel = label; this.setTool("pen");
+		this.engine.size = sz; this.sizeLabel = label; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
 		// L / XL live in the "more" menu: mark the menu button while one of them is the size
 		this.buttons.get("more")?.toggleClass("is-active", label === "L" || label === "XL");
 	}
@@ -608,7 +622,7 @@ export class InkView extends TextFileView {
 		this.colorIdx = idx;
 		// with ink selected: recolour it and keep the selection; otherwise pick the pen colour
 		if (this.engine.restyleSelection({ color: c })) { this.renderSplits(); return; }
-		this.engine.color = c; this.setTool("pen");
+		this.engine.color = c; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
 	}
 
 	private buildToolbar() {
@@ -635,12 +649,24 @@ export class InkView extends TextFileView {
 			() => { if (isLasso()) this.engine.boxSelect = !this.engine.boxSelect; this.setTool("lasso"); }).addClass("is-tool");
 		this.splitBtn(bar, "color", "Colour: black / red (tap again to switch)", [scribble(COLORS[0][0]), scribble(COLORS[1][0])],
 			() => (this.colorIdx ? 1 : 0), () => true,
-			() => this.setColor(this.engine.tool === "pen" || this.engine.selection.length ? 1 - this.colorIdx : this.colorIdx));
+			() => this.setColor(this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? 1 - this.colorIdx : this.colorIdx));
 		this.splitBtn(bar, "size", "Size: S / M (tap again to switch)", [weight(1.6), weight(3.6)],
 			() => (this.sizeLabel === "S" ? 0 : 1), () => this.sizeLabel === "S" || this.sizeLabel === "M",
 			() => this.setSize(this.sizeLabel === "S" || this.sizeLabel === "M"
-				? (this.engine.tool === "pen" || this.engine.selection.length ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel)
+				? (this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel)
 				: "S"));
+		// shapes: box, then arrow, then line; ends dropped in a box (or link box) attach to it
+		const isShape = () => !this.handOn && this.engine.tool === "shape";
+		const KINDS: ShapeKind[] = ["rect", "arrow", "line"];
+		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch)", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
+			() => (this.engine.shapeKind === "rect" ? 0 : 1), isShape,
+			() => {
+				if (isShape()) this.engine.shapeKind = KINDS[(KINDS.indexOf(this.engine.shapeKind) + 1) % KINDS.length];
+				this.setTool("shape");
+			}).addClass("is-tool");
+		// text: tap anywhere to type, or tap a box or text to type in it
+		this.textBtn = this.btn(bar, "text", "Text: tap anywhere to type, or tap a box to type in it", "type", () => this.setTool("text"));
+		this.textBtn.addClass("is-tool");
 		this.buildHand(acts);
 		this.btn(acts, "undo", "Undo", "undo-2", () => this.engine.undo());
 		this.btn(acts, "pageline", "Add page line", "separator-vertical", () => this.addPageLine());
@@ -675,6 +701,54 @@ export class InkView extends TextFileView {
 		});
 
 		this.renderSplits();
+		this.buildPins(bar);
+	}
+
+	// ---- edge tab: the top toolbar folds into the right edge, showing only the pinned buttons.
+	// The tab opens all of them; touching the page folds it again. The pin button picks what stays.
+	private pinKeys: string[] = [];
+	private expanded = false;
+	private pinEdit = false;
+	private expandBtn!: HTMLElement;
+	private pinBtn!: HTMLElement;
+
+	private buildPins(bar: HTMLElement) {
+		this.pinKeys = [...this.buttons].filter(([, b]) => b.parentElement === bar).map(([k]) => k);
+		this.pinBtn = this.btn(bar, "pins", "Choose what stays visible: tap buttons to pin or unpin them", "pin", () => this.setPinEdit(!this.pinEdit));
+		this.pinBtn.addClass("ink-pinbtn");
+		this.expandBtn = this.btn(bar, "expand", "Show all tools", "chevron-left", () => this.setExpanded(!this.expanded));
+		this.expandBtn.addClass("ink-edge-tab");
+		this.applyPins();
+	}
+
+	private setExpanded(on: boolean) {
+		this.expanded = on;
+		if (!on) this.pinEdit = false;
+		this.applyPins();
+	}
+
+	private setPinEdit(on: boolean) {
+		this.pinEdit = on;
+		if (on) this.expanded = true;
+		this.applyPins();
+	}
+
+	private togglePin(key: string) {
+		const s = live.settings;
+		s.pinnedTools = s.pinnedTools.includes(key) ? s.pinnedTools.filter((k) => k !== key) : [...s.pinnedTools, key];
+		void this.plugin().saveSettings();
+		this.applyPins();
+	}
+
+	private applyPins() {
+		const pins = new Set(live.settings.pinnedTools);
+		this.contentEl.toggleClass("ink-tools-collapsed", !this.expanded);
+		this.contentEl.toggleClass("ink-pin-edit", this.pinEdit);
+		for (const k of this.pinKeys) this.buttons.get(k)?.toggleClass("is-pinned", pins.has(k));
+		setIcon(this.expandBtn, this.expanded ? "chevron-right" : "chevron-left");
+		this.expandBtn.setAttribute("aria-label", this.expanded ? "Fold the toolbar into the edge" : "Show all tools");
+		setIcon(this.pinBtn, this.pinEdit ? "check" : "pin");
+		this.pinBtn.setAttribute("aria-label", this.pinEdit ? "Done choosing pins" : "Choose what stays visible: tap buttons to pin or unpin them");
 	}
 
 	/** zoom chip, bottom-left: [padlock] [split number]. Zooming itself is pinch / ctrl-scroll.
@@ -761,6 +835,13 @@ export class InkView extends TextFileView {
 			btn("unlink", "Unlink", "Remove the link and keep the ink", () => this.engine.unlinkSelection());
 		} else if (this.engine.selection.length) {
 			const p = this.plugin();
+			const frame = this.engine.selectedFrame();
+			if (frame?.shape?.kind === "rect" || frame?.shape?.kind === "text") btn("type", "Text", "Edit the text (or tap it again)", () => this.editBoxText(frame));
+			const ar = this.engine.selectedArrow();
+			if (ar?.shape?.kind === "arrow" && ar.shape.heads) {
+				const elbow = !!ar.shape.elbow;
+				btn(elbow ? "spline" : "corner-down-right", elbow ? "Curve" : "Right angle", elbow ? "Make this arrow a curve" : "Make this arrow go at right angles", () => { this.engine.toggleElbow(); this.renderSelBar(); });
+			}
 			btn("link", "Link", "Link the selection to a note", () => { void this.insertLink(); });
 			const transfer = (mode: "move" | "copy") => (b: HTMLElement) => {
 				const r = b.getBoundingClientRect();
@@ -784,6 +865,7 @@ export class InkView extends TextFileView {
 	/** zoom label + selection bar position. A text update and one transform: no canvas work. */
 	private lastZoomText = "";
 	private updateOverlays() {
+		this.placeLabelEditor();
 		const t = Math.round(this.engine.cam.z * 100) + "%";
 		const pref = live.settings.preferredZoom;
 		const atPref = Math.round(this.engine.cam.z * 100) === pref;
@@ -804,6 +886,48 @@ export class InkView extends TextFileView {
 			const y = b.y0 - 52 < 8 ? b.y1 + 8 : b.y0 - 52; // below the box if there's no room above (toolbar)
 			this.selBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 		}
+	}
+
+	// ---------- typed labels: a text field over the box while typing ----------
+	private labelEl: HTMLTextAreaElement | null = null;
+
+	/** type a box's label: a text field sits over the box until it loses focus (Escape, or a tap elsewhere) */
+	editBoxText(box: Stroke) {
+		if (this.labelEl || !this.engine.beginTextEdit(box)) return;
+		const ta = this.labelEl = this.contentEl.createEl("textarea", { cls: "ink-label-edit", attr: { "aria-label": "Box label", rows: "1" } });
+		ta.value = box.shape?.kind === "rect" || box.shape?.kind === "text" ? box.shape.text ?? "" : "";
+		ta.toggleClass("is-free", box.shape?.kind === "text");
+		ta.toggleClass("is-wrap", box.shape?.kind === "text" && !!box.shape.wrap);
+		let done = false;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			const text = ta.value;
+			this.labelEl = null;
+			ta.remove();
+			this.engine.endTextEdit(text);
+		};
+		ta.addEventListener("input", () => this.placeLabelEditor());
+		ta.addEventListener("blur", finish);
+		ta.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); ta.blur(); } });
+		this.placeLabelEditor();
+		ta.focus();
+		ta.setSelectionRange(ta.value.length, ta.value.length);
+	}
+
+	/** keep the text field on its box (camera moves, typing) */
+	private placeLabelEditor() {
+		const ta = this.labelEl, b = ta && this.engine.textEditScreen(ta.value);
+		if (!ta || !b) return;
+		const w = Math.max(b.fs, b.x1 - b.x0 - 2 * b.pad);
+		ta.setCssProps({ font: `${b.fs}px ${b.font}`, "line-height": String(b.line), color: b.color, width: `${w}px` });
+		// measure the text's height with the field collapsed
+		ta.addClass("is-measuring");
+		const h = ta.scrollHeight;
+		ta.removeClass("is-measuring");
+		// a box's label is centred in the box; free text grows down from its top-left
+		const top = b.free ? b.y0 : (b.y0 + b.y1) / 2 - h / 2;
+		ta.setCssProps({ height: `${h}px`, transform: `translate(${Math.round(b.x0 + b.pad)}px, ${Math.round(top)}px)` });
 	}
 
 	private nextStreamline() {

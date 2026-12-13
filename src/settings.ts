@@ -35,6 +35,8 @@ export interface InkSettings {
 	penMode: boolean;
 	/** dashed guide lines while dragging a selection: horizontal when moving up/down, vertical when moving sideways */
 	moveGuides: boolean;
+	/** toolbar buttons that stay visible when the toolbar is folded into the edge (this device only) */
+	pinnedTools: string[];
 }
 
 export const DEFAULT_SETTINGS: InkSettings = {
@@ -51,6 +53,7 @@ export const DEFAULT_SETTINGS: InkSettings = {
 	compactInk: false,
 	penMode: false,
 	moveGuides: false,
+	pinnedTools: ["pen", "lasso"],
 };
 
 /** the plugin's current settings, for code (like the view) that has no handle on the plugin */

@@ -134,7 +134,7 @@ async function run(app: App, file: TFile, outDir: string, scale: number): Promis
 	const sx = W / (bounds.w + 2 * PAD), sy = H / (bounds.h + 2 * PAD);
 	ictx.setTransform(sx, 0, 0, sy, -(bounds.x - PAD) * sx, -(bounds.y - PAD) * sy);
 	const st = new Store();
-	for (const s of r.strokes) paintStroke(ictx, st.create(s.color, s.size, s.pts));
+	for (const s of r.strokes) paintStroke(ictx, st.create(s.color, s.size, s.pts, s.link, s));
 	ictx.setTransform(1, 0, 0, 1, 0, 0);
 
 	const tlC = createEl("canvas"); tlC.width = W; tlC.height = H;
