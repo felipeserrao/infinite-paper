@@ -324,7 +324,13 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 	text-align: center; white-space: pre-wrap; user-select: text; -webkit-user-select: text;
 }
 .infinite-paper-view .ink-label-edit:focus, .infinite-paper-view .ink-label-edit:hover { border: none; box-shadow: none; background: transparent; }
-.infinite-paper-view .ink-label-edit.is-measuring { height: 0 !important; }
+/* size, place, font and colour come from the view as variables (see placeLabelEditor) */
+.infinite-paper-view .ink-label-edit {
+	font: var(--ink-label-font); line-height: var(--ink-label-line); color: var(--ink-label-color);
+	width: var(--ink-label-width); height: var(--ink-label-height, auto);
+	transform: translate(var(--ink-label-x, 0), var(--ink-label-y, 0));
+}
+.infinite-paper-view .ink-label-edit.ink-label-edit.is-measuring { height: 0; }
 .infinite-paper-view .ink-label-edit.is-free { text-align: left; white-space: pre; }
 .infinite-paper-view .ink-label-edit.is-free.is-wrap { white-space: pre-wrap; }
 
