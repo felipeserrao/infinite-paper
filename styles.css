@@ -327,3 +327,6 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 .infinite-paper-view .ink-label-edit.is-measuring { height: 0 !important; }
 .infinite-paper-view .ink-label-edit.is-free { text-align: left; white-space: pre; }
 .infinite-paper-view .ink-label-edit.is-free.is-wrap { white-space: pre-wrap; }
+
+/* More → Insert picture: the hidden file input */
+.infinite-paper-view .ink-file-input { display: none; }

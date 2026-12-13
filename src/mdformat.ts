@@ -74,6 +74,24 @@ export function setBacklinks(header: string, links: string[]): string {
 	return header.replace(/\s*$/, "") + "\n\n" + block + "\n\n";
 }
 
+// ---------- pictures: each picture in the drawing has a plain `[[file]]` line, so Obsidian sees the file as used ----------
+// (backlinks, rename, "unused attachments" cleaners). Rewritten from the drawing; not part of the links list above.
+export const IMAGES_START = "<!-- INFINITE_PAPER_IMAGES_START -->";
+export const IMAGES_END = "<!-- INFINITE_PAPER_IMAGES_END -->";
+
+/** the header with the picture lines set to these targets (the block is removed when there are none) */
+export function setImageLinks(header: string, targets: string[]): string {
+	const i = header.indexOf(IMAGES_START), j = header.indexOf(IMAGES_END);
+	const has = i >= 0 && j > i;
+	const cur = has ? header.slice(i + IMAGES_START.length, j).split("\n").map((l) => l.trim()).filter(Boolean) : [];
+	const want = [...new Set(targets)].map((t) => `[[${t}]]`);
+	// Obsidian may have rewritten a line after a rename: same set of lines = nothing to do
+	if (cur.length === want.length && want.every((w) => cur.includes(w))) return header;
+	const block = want.length ? `${IMAGES_START}\n${want.join("\n")}\n${IMAGES_END}` : "";
+	if (has) return (header.slice(0, i) + block + header.slice(j + IMAGES_END.length)).replace(/\n{3,}$/, "\n\n");
+	return block ? header.replace(/\s*$/, "") + "\n\n" + block + "\n\n" : header;
+}
+
 /** add `[[target]]` lines that aren't there yet; returns the header unchanged if none are new */
 export function addBacklinks(header: string, links: string[]): string {
 	const cur = parseBacklinks(header);

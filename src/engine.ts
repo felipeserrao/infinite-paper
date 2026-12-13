@@ -1,5 +1,5 @@
 import { Store, Stroke, Rect, LinkInfo, LINK_BOX, LINK_BORDER, compactPoints, computeBBox, centerlinePath, getPath, hitStroke, outlineToPath, paintStroke, pointInPoly, strokeOutline, tailLag,
-	ArrowInfo, ShapeInfo, Bind, rectOf, labelSize, wrapLabel, LABEL_FONT, LABEL_PAD, LABEL_LINE, textBox, isTarget, paintShape, routeArrow, arrowEnds, arrowPoint, bendFor, shapePoly, strokeBBox, newUid } from "./store";
+	ArrowInfo, ShapeInfo, Bind, isImage, rectOf, labelSize, wrapLabel, LABEL_FONT, LABEL_PAD, LABEL_LINE, textBox, isTarget, paintShape, routeArrow, arrowEnds, arrowPoint, bendFor, shapePoly, strokeBBox, newUid } from "./store";
 import { live } from "./settings";
 import { exp } from "./exp";
 import { TileCache, Tile, TILE, MIN_LEVEL, MAX_LEVEL, tileWorldSize } from "./tiles";
@@ -82,6 +82,10 @@ export class InkEngine {
 	onWriting: (on: boolean) => void = () => {};
 	/** a link box was opened: finger tap (iPad) or Cmd/Ctrl+click (desktop) */
 	onLinkOpen: (target: string) => void = () => {};
+	/** a picture's file needs loading: the view reads it and answers with setImage */
+	onNeedImage: (target: string) => void = () => {};
+	/** pictures by link target: loaded, or null while loading or when the file is missing */
+	private images = new Map<string, CanvasImageSource | null>();
 	/** last pen down/up (ms): finger/palm taps right around pen use don't open links */
 	private lastPenAt = 0;
 	/** pen went down on a link box: no ink until it moves; lifted in place = select the box */
@@ -259,6 +263,8 @@ export class InkEngine {
 		this.textEdit = null;
 		const cam = this.store.load(text);
 		if (cam) this.cam = cam;
+		this.images.clear();
+		this.needImages(this.imageBoxes());
 		this.perf.loadMs = performance.now() - t0;
 		this.perf.fileBytes = text.length;
 		this.drawOverlay();
@@ -753,7 +759,7 @@ export class InkEngine {
 
 		if (e.pointerType === "mouse" && e.button === 0 && (e.metaKey || e.ctrlKey)) {
 			const l = this.linkAt(x, y);
-			if (l) { this.onLinkOpen(l.link!.target); return; }
+			if (l && !isImage(l)) { this.onLinkOpen(l.link!.target); return; }
 		}
 		if (this.panMode && !isTouch && (e.pointerType !== "mouse" || e.button === 0)) {
 			// hand: the pen (or mouse) drags the page; reuses the mouse-pan path
@@ -773,7 +779,7 @@ export class InkEngine {
 			this.touches.set(e.pointerId, { x, y });
 			this.capture(e.pointerId);
 			// with touch drawing on, a finger on a link box pans/taps instead of drawing
-			if (this.touchDraws && !this.panMode && this.touches.size === 1 && this.drawPointer === null && !this.linkAt(x, y)) {
+			if (this.touchDraws && !this.panMode && this.touches.size === 1 && this.drawPointer === null && !this.noteLinkAt(x, y)) {
 				this.startDraw(e, x, y);
 				return;
 			}
@@ -890,7 +896,7 @@ export class InkEngine {
 			const tap = this.tap;
 			this.tap = null;
 			if (tap && tap.id === e.pointerId && !cancelled && performance.now() - tap.t < 500) {
-				const l = this.linkAt(tap.x, tap.y);
+				const l = this.noteLinkAt(tap.x, tap.y);
 				const penNear = this.drawPointer !== null || performance.now() - this.lastPenAt < 800 || tap.t - this.lastPenAt < 800;
 				if (l && !penNear) this.onLinkOpen(l.link!.target);
 			}
@@ -973,7 +979,9 @@ export class InkEngine {
 			this.lastRecorded = [wx, wy]; this.mergeNext = false;
 			this.perf.strokeEvts = 0; this.perf.strokeDraws = 0; this.perf.strokeStart = performance.now(); this.oldestPending = 0;
 			this.clearLive();
-			const box = e.pointerType !== "touch" ? this.linkAtWorld(wx, wy) : null;
+			// on a picture the pen always writes (a dot must not select it): pick a picture with a lasso tap
+			const at = e.pointerType !== "touch" ? this.linkAtWorld(wx, wy) : null;
+			const box = at && !isImage(at) ? at : null;
 			this.penTap = box ? { sx: x, sy: y, box } : null;
 			if (!box) this.drawLiveStroke();
 		} else if (this.tool === "shape" || this.tool === "text") {
@@ -994,6 +1002,12 @@ export class InkEngine {
 		if (this.resizing) {
 			const r = this.resizing, min = r.box.link ? MIN_LINK : MIN_RECT;
 			r.x = Math.max(r.ax + min, wx); r.y = Math.max(r.ay + min, wy);
+			if (isImage(r.box)) {
+				// a picture keeps its shape: the corner follows the pen along the picture's diagonal
+				const o = rectOf(r.box), ow = o.x1 - o.x0, oh = o.y1 - o.y0;
+				const k = Math.max((wx - r.ax) / ow, (wy - r.ay) / oh, MIN_IMAGE / Math.min(ow, oh));
+				r.x = r.ax + ow * k; r.y = r.ay + oh * k;
+			}
 			r.ghost = this.ghostBox(r.box, r.ax, r.ay, r.x, r.y);
 			this.selBox = r.ghost.bbox;
 			const g = r.ghost, uid = r.box.uid;
@@ -1147,8 +1161,15 @@ export class InkEngine {
 	}
 
 	private addStrokes(strokes: Stroke[]) {
-		for (const s of strokes) { this.store.add(s); this.tiles.addStroke(s); }
-		if (exp.crisp && this.crisp.ctx) {
+		const pics = strokes.filter(isImage);
+		this.needImages(pics);
+		for (const s of strokes) {
+			this.store.add(s);
+			// a picture goes under the ink: its tiles are painted again instead of adding it on top
+			if (isImage(s)) this.tiles.invalidate(s.bbox, this.isTileVisible); else this.tiles.addStroke(s);
+		}
+		if (pics.length) { this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0; }
+		else if (exp.crisp && this.crisp.ctx) {
 			if (this.crisp.valid) { this.setWorldTransform(this.crisp.ctx); for (const s of strokes) paintStroke(this.crisp.ctx, s); }
 			else if (this.crisp.job) this.crisp.job.push(...strokes);
 		}
@@ -1171,7 +1192,8 @@ export class InkEngine {
 	private eraseAt(wx: number, wy: number) {
 		const rad = ERASER_PX / this.cam.z;
 		const cands = this.store.query({ x0: wx - rad, y0: wy - rad, x1: wx + rad, y1: wy + rad });
-		const hit = cands.filter((s) => hitStroke(s, wx, wy, rad));
+		// pictures aren't erased: the eraser is for what's written on them
+		const hit = cands.filter((s) => !isImage(s) && hitStroke(s, wx, wy, rad));
 		if (!hit.length) return;
 		this.erased.push(...hit);
 		this.removeStrokes(hit);
@@ -1753,14 +1775,70 @@ export class InkEngine {
 		return null;
 	}
 
-	/** all link boxes in the drawing */
-	linkBoxes(): Stroke[] {
+	/** all link boxes in the drawing (pictures are listed by imageBoxes) */
+	linkBoxes(): Stroke[] { return this.allLinks().filter((s) => !isImage(s)); }
+
+	/** all pictures in the drawing */
+	imageBoxes(): Stroke[] { return this.allLinks().filter(isImage); }
+
+	private allLinks(): Stroke[] {
 		const out: Stroke[] = [];
 		for (const s of this.store.strokes.values()) if (s.link) out.push(s);
 		// boxes lifted off the page while being dragged or resized still count
 		if (this.moving) for (const s of this.selection) if (s.link && !this.store.strokes.has(s.id)) out.push(s);
-		if (this.resizing) out.push(this.resizing.box);
+		if (this.resizing?.box.link) out.push(this.resizing.box);
 		return out;
+	}
+
+	/** the link box under a screen point that a tap opens (a picture doesn't open on a tap) */
+	private noteLinkAt(sx: number, sy: number): Stroke | null {
+		const l = this.linkAt(sx, sy);
+		return l && !isImage(l) ? l : null;
+	}
+
+	/** give pictures their loaded image, or ask the view to load it */
+	private needImages(pics: Stroke[]) {
+		for (const s of pics) {
+			const l = s.link!;
+			if (l.src) { if (!this.images.get(l.target)) this.images.set(l.target, l.src); continue; }
+			const have = this.images.get(l.target);
+			if (have) l.src = have;
+			else if (have === undefined) { this.images.set(l.target, null); this.onNeedImage(l.target); }
+		}
+	}
+
+	/** the view loaded a picture's file (null: it's missing): show it everywhere it's used */
+	setImage(target: string, src: CanvasImageSource | null) {
+		this.images.set(target, src);
+		if (!src) return;
+		let any = false;
+		for (const s of this.store.strokes.values()) {
+			if (!isImage(s) || s.link!.target !== target) continue;
+			s.link!.src = src;
+			this.tiles.invalidate(s.bbox, this.isTileVisible);
+			any = true;
+		}
+		for (const s of this.selection) if (isImage(s) && s.link!.target === target) s.link!.src = src;
+		if (!any) return;
+		this.crisp.valid = false; this.crisp.job = null; this.crisp.changedAt = 0;
+		this.compose(false); this.requestFrame();
+	}
+
+	/** add a picture (undoable) in the middle of the view, w x h in world units; selected */
+	insertImage(link: LinkInfo, w: number, h: number): Stroke {
+		const [cx, cy] = this.toWorld(this.cssW / 2, this.cssH / 2);
+		const s = this.store.create("#000000", LINK_BORDER, new Float32Array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]), { ...link, image: true });
+		this.addStrokes([s]);
+		this.push({ type: "add", strokes: [s] });
+		this.selectLink(s);
+		this.requestFrame();
+		return s;
+	}
+
+	/** the size (world units) for a new picture of pw x ph pixels: half its pixels (screenshots are 2x), at most 70% of the view */
+	imageSize(pw: number, ph: number): [number, number] {
+		const k = Math.min(0.5, (this.cssW * 0.7) / this.cam.z / pw, (this.cssH * 0.7) / this.cam.z / ph);
+		return [pw * k, ph * k];
 	}
 
 	/** the selection box, widened so each side is at least SEL_MIN_PX on screen (a thin line zoomed out is ~1 px wide) */
@@ -1815,7 +1893,7 @@ export class InkEngine {
 	/** replace strokes with copies scaled by k about (ax, ay); pen width scales too, a link box keeps its border. One undo step; the copies stay selected. */
 	private scaleStrokes(strokes: Stroke[], k: number, ax: number, ay: number): boolean {
 		// a link box can't shrink below the smallest box a drag allows
-		for (const s of strokes) if (s.link) { const r = rectOf(s); if (Math.min(r.x1 - r.x0, r.y1 - r.y0) * k < MIN_LINK) return false; }
+		for (const s of strokes) if (s.link && !isImage(s)) { const r = rectOf(s); if (Math.min(r.x1 - r.x0, r.y1 - r.y0) * k < MIN_LINK) return false; }
 		const added = strokes.map((s) => {
 			const p = new Float32Array(s.pts.length);
 			for (let i = 0; i < p.length; i += 2) { p[i] = ax + (s.pts[i] - ax) * k; p[i + 1] = ay + (s.pts[i + 1] - ay) * k; }
@@ -1986,7 +2064,7 @@ export class InkEngine {
 	}
 }
 
-const MIN_LINK = 80, MIN_RECT = 12;
+const MIN_LINK = 80, MIN_RECT = 12, MIN_IMAGE = 24;
 
 /**
  * Where an arrow end dropped at (wx, wy) aims inside its box: that exact spot (tldraw's "precise" end, which most

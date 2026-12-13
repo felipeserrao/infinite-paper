@@ -267,7 +267,7 @@ export default class InfinitePaperPlugin extends Plugin {
 			if (!p) return;
 			dest = p.type === "file" ? { file: p.file } : { name: p.target };
 		}
-		const links = [...new Set(sel.filter((s) => s.link).map((s) => `[[${s.link!.target}]]`))];
+		const links = [...new Set(sel.filter((s) => s.link && !s.link.image).map((s) => `[[${s.link!.target}]]`))];
 		let target: TFile;
 		try {
 			if ("file" in dest) { target = dest.file; await this.appendToDrawing(target, sel, links); }

@@ -1,8 +1,8 @@
 import { exp, saveExp, expLabel, EXP_DEFAULTS, EXP_TLDRAW, Exp } from "./exp";
-import { Menu, MenuPositionDef, Notice, TextFileView, WorkspaceLeaf, sanitizeHTMLToDom, setIcon } from "obsidian";
+import { Menu, MenuPositionDef, Notice, TFile, TextFileView, WorkspaceLeaf, moment, sanitizeHTMLToDom, setIcon } from "obsidian";
 import { Clip, InkEngine, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
-import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, splitMarkdown } from "./mdformat";
+import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, setImageLinks, splitMarkdown } from "./mdformat";
 import { NotePicker } from "./picker";
 import { live } from "./settings";
 import { importTldraw, isTldrawMarkdown } from "./tldraw-import";
@@ -104,6 +104,17 @@ export class InkView extends TextFileView {
 		this.linksAction = this.addAction("link", "Links in this drawing", () => this.toggleLinksPop());
 		this.linksAction.addClass("ink-links-action");
 		this.engine.onLinksChanged = (removed) => this.syncLinkLines(removed);
+		this.engine.onNeedImage = (target) => { void this.loadImage(target); };
+		// drop pictures or text from another app (iPad Split View, Finder, a browser)
+		this.stage.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.some((t) => t === "Files" || t === "text/plain")) e.preventDefault(); });
+		this.stage.addEventListener("drop", (e) => {
+			const d = e.dataTransfer;
+			if (!d) return;
+			const image = [...d.files].find((f) => f.type.startsWith("image/")) ?? null, text = d.getData("text/plain");
+			if (!image && !text) return;
+			e.preventDefault();
+			this.pasteOutside(image, text);
+		});
 		this.engine.onSelectionChange = () => this.renderSelBar();
 		this.banner = this.contentEl.createDiv({ cls: "ink-banner is-hidden" });
 		this.perfEl = this.contentEl.createDiv({ cls: "ink-perf is-hidden" });
@@ -164,7 +175,7 @@ export class InkView extends TextFileView {
 			this.unreadable = data;
 			this.engine.clearAll();
 			new Notice(`Can't show this note: ${(e as Error)?.message ?? e}\nIt is left unchanged; nothing you draw here is saved.`, 0);
-		} finally { this.loading = false; this.renderBanner(); this.renderLinks(); }
+		} finally { this.loading = false; this.renderBanner(); this.renderLinks(); this.syncImageLines(); }
 	}
 
 	// ---------- tldraw notes: read-only, the first edit makes an Ink copy ----------
@@ -313,6 +324,7 @@ export class InkView extends TextFileView {
 	private pendingGone = new Set<string>();
 	private syncLinkLines(removed: string[]) {
 		if (this.loading || this.tldraw) return;
+		this.syncImageLines();
 		this.addBacklinks([...new Set(this.engine.linkBoxes().map((b) => `[[${b.link!.target}]]`))]);
 		if (removed.length) {
 			const first = this.pendingGone.size === 0;
@@ -324,6 +336,15 @@ export class InkView extends TextFileView {
 			}, 0);
 		}
 		this.renderLinks();
+	}
+
+	/** the header's picture lines follow the pictures in the drawing */
+	private syncImageLines() {
+		if (this.loading || this.tldraw || this.unreadable !== null || !this.isMarkdown()) return;
+		const next = setImageLinks(this.mdHeader, this.engine.imageBoxes().map((b) => b.link!.target));
+		if (next === this.mdHeader) return;
+		this.mdHeader = next;
+		this.setDirty(true); this.requestSave();
 	}
 
 	/** drop the header lines of these targets when no box points at them any more */
@@ -681,7 +702,7 @@ export class InkView extends TextFileView {
 		this.textBtn.addClass("is-tool");
 		this.buildHand(acts);
 		this.btn(acts, "undo", "Undo", "undo-2", () => this.engine.undo());
-		this.btn(acts, "paste", "Paste: copied ink, or text copied anywhere", "clipboard-paste", () => { void this.paste(); });
+		this.btn(acts, "paste", "Paste: copied ink, or a picture or text copied anywhere", "clipboard-paste", () => { void this.paste(); });
 		this.btn(acts, "pageline", "Add page line", "separator-vertical", () => this.addPageLine());
 		const more = this.btn(acts, "more", "More", "more-horizontal", () => {
 			const r = more.getBoundingClientRect();
@@ -691,6 +712,7 @@ export class InkView extends TextFileView {
 				for (const l of ["L", "XL"]) m.addItem((i) => i.setTitle(`Size ${l}`).setChecked(this.engine.size === SIZES.find(([x]) => x === l)![1]).onClick(() => this.setSize(l)));
 				m.addSeparator();
 				m.addItem((i) => i.setTitle("Insert link to note").setIcon("link").onClick(() => this.insertLink()));
+				m.addItem((i) => i.setTitle("Insert picture…").setIcon("image-plus").onClick(() => this.pickImage()));
 				m.addItem((i) => i.setTitle("Touch draws (palm guard off)").setIcon("hand-metal").setChecked(this.engine.touchDraws).onClick(() => this.toggleTouch()));
 				if (!live.settings.devMode) return;
 				m.addSeparator();
@@ -842,7 +864,11 @@ export class InkView extends TextFileView {
 			return b;
 		};
 		const box = this.engine.selectedLinkBox();
-		if (box) {
+		if (box?.link?.image) {
+			btn("external-link", "Open", `Open ${box.link.label}`, () => this.engine.onLinkOpen(box.link!.target));
+			btn("clipboard-copy", "Copy", "Copy the picture and the ink on it: paste it here or in another drawing", () => this.copySelection());
+			btn("copy-plus", "Duplicate", "Duplicate on this page", () => this.engine.duplicateSelection());
+		} else if (box) {
 			btn("external-link", "Open", `Open ${box.link!.label}`, () => this.engine.onLinkOpen(box.link!.target));
 			btn("pencil", "Change", "Point this box at another note", () => { void this.changeSelectedLink(); });
 			btn("unlink", "Unlink", "Remove the link and keep the ink", () => this.engine.unlinkSelection());
@@ -873,7 +899,7 @@ export class InkView extends TextFileView {
 			btn("a-arrow-down", null, "Make smaller", () => { if (!this.engine.scaleSelection(1 / SCALE_STEP)) new Notice("A link box can't get any smaller"); });
 			btn("a-arrow-up", null, "Make bigger", () => this.engine.scaleSelection(SCALE_STEP));
 		}
-		btn("trash-2", null, box ? "Delete the box and the ink inside it" : "Delete selection", () => this.deleteSelection());
+		btn("trash-2", null, box?.link?.image ? "Delete the picture and the ink on it (the file stays in the vault)" : box ? "Delete the box and the ink inside it" : "Delete selection", () => this.deleteSelection());
 		this.updateOverlays();
 	}
 
@@ -970,8 +996,67 @@ export class InkView extends TextFileView {
 		const ours = !!clip && (!clip.synced || !c.readOk || (text ? text === clip.text.trim() : !c.image));
 		if (ours && clip) { this.engine.pasteClip(clip); return; }
 		if (text) { this.pasteText(c.text); return; }
-		if (c.image) { new Notice("There's a picture on the clipboard. Pasting pictures isn't built yet."); return; }
+		if (c.image) { void this.pasteImage(c.image); return; }
 		new Notice(c.readOk ? "Nothing to paste. Copy ink with the lasso, or text anywhere." : "Couldn't read the clipboard. Copied ink still pastes; for outside text, allow pasting when asked.");
+	}
+
+	/** a drop from another app */
+	private pasteOutside(image: Blob | null, text: string) {
+		if (this.tldraw) { new Notice("This tldraw note is read-only. Make a copy first."); return; }
+		if (this.unreadable !== null) return;
+		if (image) void this.pasteImage(image); else if (text.trim()) this.pasteText(text);
+	}
+
+	/** More → Insert picture…: the system's file / photo picker */
+	private pickImage() {
+		const input = this.contentEl.createEl("input", { cls: "ink-file-input", attr: { type: "file", accept: "image/*" } });
+		input.addEventListener("change", () => { const f = input.files?.[0]; input.remove(); if (f) this.pasteOutside(f, ""); });
+		input.click();
+	}
+
+	/**
+	 * A pasted or dropped picture: saved as a file where the vault keeps attachments (as a pasted image in a note would be),
+	 * then placed in the middle of the view. The drawing only holds a link to the file.
+	 */
+	private async pasteImage(blob: Blob) {
+		const here = this.file;
+		if (!here) return;
+		try {
+			const KEEP: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+			const bmp = await decodeImage(blob);
+			let ext = KEEP[blob.type];
+			const pw = bmp.width, ph = bmp.height;
+			if (!ext) {
+				// a format Obsidian may not show (TIFF, HEIC): keep a PNG instead
+				const c = createEl("canvas"); c.width = pw; c.height = ph;
+				c.getContext("2d")!.drawImage(bmp, 0, 0);
+				const png = await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
+				if (!png) throw new Error("couldn't convert the picture");
+				blob = png; ext = "png";
+			}
+			const name = blob instanceof File && blob.name && !/^image\.\w+$/i.test(blob.name) ? blob.name.replace(/\.\w+$/, "") : `Pasted image ${moment().format("YYYYMMDDHHmmss")}`;
+			const path = await this.app.fileManager.getAvailablePathForAttachment(`${name}.${ext}`, here.path);
+			const file = await this.app.vault.createBinary(path, await blob.arrayBuffer());
+			if (this.file !== here) return;
+			const target = this.app.metadataCache.fileToLinktext(file, here.path);
+			const src = shrinkImage(bmp);
+			this.engine.setImage(target, src);
+			const [w, h] = this.engine.imageSize(pw, ph);
+			this.engine.insertImage({ target, label: file.name, src }, w, h);
+		} catch (e) {
+			console.error("Infinite Paper: paste picture failed", e);
+			new Notice(`Couldn't paste the picture: ${(e as Error)?.message ?? e}`, 0);
+		}
+	}
+
+	/** read a picture's file for the drawing (asked by the engine, once per file) */
+	private async loadImage(target: string) {
+		const here = this.file;
+		const file = here ? this.app.metadataCache.getFirstLinkpathDest(target, here.path) : null;
+		let src: CanvasImageSource | null = null;
+		try { if (file instanceof TFile) src = shrinkImage(await decodeImage(new Blob([await this.app.vault.readBinary(file)]))); }
+		catch (e) { console.error("Infinite Paper: couldn't load picture", target, e); }
+		if (this.file === here) this.engine.setImage(target, src);
 	}
 
 	/** outside text: `[[a note]]` becomes a link box, anything else a text box */
@@ -1074,4 +1159,19 @@ export class InkView extends TextFileView {
 function clipHtml(text: string): string {
 	const esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
 	return `<span>${esc || "&nbsp;"}</span>`;
+}
+
+type Decoded = ImageBitmap | HTMLCanvasElement;
+const decodeImage = (blob: Blob): Promise<ImageBitmap> => createImageBitmap(blob);
+
+/** pictures are kept at most this many pixels on the long side in memory (the file keeps its full size) */
+const IMAGE_MAX_PX = 2400;
+function shrinkImage(bmp: ImageBitmap): Decoded {
+	const k = IMAGE_MAX_PX / Math.max(bmp.width, bmp.height);
+	if (k >= 1) return bmp;
+	const c = createEl("canvas");
+	c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+	c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+	bmp.close();
+	return c;
 }

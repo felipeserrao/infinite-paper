@@ -301,7 +301,14 @@ export interface LinkInfo {
 	label: string;
 	/** drawn around handwriting: the ink is the label, the note name is a small caption at the top */
 	frame?: boolean;
+	/** a picture: the target is an image file, drawn in the box (under the ink) instead of a border and label */
+	image?: boolean;
+	/** the decoded picture, once loaded (never saved; copies of the link share it) */
+	src?: CanvasImageSource;
 }
+
+/** a picture box (see LinkInfo.image) */
+export function isImage(s: Stroke) { return !!s.link?.image; }
 
 /** tldraw's link box: 240 x 240, label centered */
 export const LINK_BOX = 240;
@@ -494,6 +501,17 @@ function paintLink(ctx: CanvasRenderingContext2D, s: Stroke) {
 	const p = s.pts;
 	const x0 = Math.min(p[0], p[2]), x1 = Math.max(p[0], p[2]), y0 = Math.min(p[1], p[3]), y1 = Math.max(p[1], p[3]);
 	const w = x1 - x0, h = y1 - y0;
+	if (s.link!.image) {
+		if (s.link!.src) { ctx.drawImage(s.link!.src, x0, y0, w, h); return; }
+		// not loaded (yet), or the file is gone: a grey card with the file name
+		ctx.fillStyle = "rgba(128,128,128,0.15)"; ctx.fillRect(x0, y0, w, h);
+		const f = Math.max(8, Math.min(16, h / 3));
+		ctx.font = `${f}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+		if (!s.lines) s.lines = wrapText(ctx, s.link!.label, Math.max(40, w - 16)).slice(0, 1);
+		ctx.fillStyle = "rgba(128,128,128,0.9)"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+		ctx.fillText(s.lines[0] ?? "", x0 + w / 2, y0 + h / 2);
+		return;
+	}
 	ctx.lineWidth = s.size; ctx.strokeStyle = s.color; ctx.lineJoin = "round";
 	ctx.beginPath();
 	if (typeof ctx.roundRect === "function") ctx.roundRect(x0, y0, w, h, 12); else ctx.rect(x0, y0, w, h);
@@ -641,12 +659,12 @@ export function decodePoints(b64: string): Float32Array { return decodePointByte
 export const CHUNK = 2000;
 
 /**
- * Rows in "l": a link box {"link","label","frame"?,"id"?}, a rectangle {"shape":"rect","id","t"?: typed label,"fs"?: its font size},
+ * Rows in "l": a link box {"link","label","frame"?,"img"?:1 (a picture: the link is the image file),"id"?}, a rectangle {"shape":"rect","id","t"?: typed label,"fs"?: its font size},
  * free text {"shape":"text","id","t","fs","w"?:1 (wrapped to its width)}, or an arrow
  * {"shape":"arrow","h":heads,"bend"?,"e"?:1 (elbow),"a"?:[id,x,y],"b"?:[id,x,y]} (a/b: the shape each end is attached to).
  * Shapes need data version 4: older versions refuse the note instead of drawing them as ink.
  */
-type Row = { link?: string; label?: string; frame?: number; id?: number; shape?: "rect" | "arrow" | "text"; t?: string; fs?: number; w?: number; h?: number; e?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
+type Row = { link?: string; label?: string; frame?: number; img?: number; id?: number; shape?: "rect" | "arrow" | "text"; t?: string; fs?: number; w?: number; h?: number; e?: number; bend?: number; a?: [number, number, number]; b?: [number, number, number] };
 interface ChunkLine { s: ([string, number] | [string, number, number])[]; l?: Row[]; r?: number; d: string }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -654,6 +672,7 @@ function rowOf(s: Stroke): Row | null {
 	if (s.link) {
 		const l = s.link, r: Row = { link: l.target, label: l.label };
 		if (l.frame) r.frame = 1;
+		if (l.image) r.img = 1;
 		if (s.uid) r.id = s.uid;
 		return r;
 	}
@@ -681,6 +700,7 @@ function extraOf(x: Row | undefined): Extra {
 	if (x.link) {
 		const link: LinkInfo = { target: x.link, label: x.label ?? x.link };
 		if (x.frame) link.frame = true;
+		if (x.img) link.image = true;
 		return { link, uid };
 	}
 	if (x.shape === "text") { const sh: ShapeInfo = { kind: "text", text: x.t ?? "", fs: x.fs ?? 24 }; if (x.w) sh.wrap = true; return { shape: sh, uid }; }
@@ -840,7 +860,7 @@ export class Store {
 		for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) fn(cx + "," + cy);
 	}
 
-	/** strokes whose bbox overlaps r, in id (creation) order */
+	/** strokes whose bbox overlaps r, in id (creation) order, pictures first */
 	query(r: Rect): Stroke[] {
 		const stamp = ++this.stampCounter;
 		const out: Stroke[] = [];
@@ -862,6 +882,8 @@ export class Store {
 			}
 		}
 		out.sort((a, b) => a.id - b.id);
+		// pictures first: they're painted under everything else, and the topmost hit (the last) is never a picture when ink is there
+		if (out.some(isImage)) return [...out.filter(isImage), ...out.filter((s) => !isImage(s))];
 		return out;
 	}
 
