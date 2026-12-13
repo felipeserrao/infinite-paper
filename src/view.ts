@@ -1,5 +1,5 @@
 import { exp, saveExp, expLabel, EXP_DEFAULTS, EXP_TLDRAW, Exp } from "./exp";
-import { Menu, MenuPositionDef, Notice, TFile, TextFileView, WorkspaceLeaf, moment, sanitizeHTMLToDom, setIcon } from "obsidian";
+import { Menu, MenuPositionDef, Notice, TFile, TextFileView, WorkspaceLeaf, sanitizeHTMLToDom, setIcon } from "obsidian";
 import { Clip, InkEngine, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
 import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, setImageLinks, splitMarkdown } from "./mdformat";
@@ -1092,7 +1092,7 @@ export class InkView extends TextFileView {
 				if (!png) throw new Error("couldn't convert the picture");
 				blob = png; ext = "png";
 			}
-			const name = blob instanceof File && blob.name && !/^image\.\w+$/i.test(blob.name) ? blob.name.replace(/\.\w+$/, "") : `Pasted image ${moment().format("YYYYMMDDHHmmss")}`;
+			const name = blob instanceof File && blob.name && !/^image\.\w+$/i.test(blob.name) ? blob.name.replace(/\.\w+$/, "") : `Pasted image ${timestamp()}`;
 			const path = await this.app.fileManager.getAvailablePathForAttachment(`${name}.${ext}`, here.path);
 			const file = await this.app.vault.createBinary(path, await blob.arrayBuffer());
 			if (this.file !== here) return;
@@ -1162,14 +1162,15 @@ export class InkView extends TextFileView {
 		const ta = this.labelEl, b = ta && this.engine.textEditScreen(ta.value);
 		if (!ta || !b) return;
 		const w = Math.max(b.fs, b.x1 - b.x0 - 2 * b.pad);
-		ta.setCssProps({ font: `${b.fs}px ${b.font}`, "line-height": String(b.line), color: b.color, width: `${w}px` });
+		// values go in as CSS variables; styles.css applies them (.ink-label-edit)
+		ta.setCssProps({ "--ink-label-font": `${b.fs}px ${b.font}`, "--ink-label-line": String(b.line), "--ink-label-color": b.color, "--ink-label-width": `${w}px` });
 		// measure the text's height with the field collapsed
 		ta.addClass("is-measuring");
 		const h = ta.scrollHeight;
 		ta.removeClass("is-measuring");
 		// a box's label is centred in the box; free text grows down from its top-left
 		const top = b.free ? b.y0 : (b.y0 + b.y1) / 2 - h / 2;
-		ta.setCssProps({ height: `${h}px`, transform: `translate(${Math.round(b.x0 + b.pad)}px, ${Math.round(top)}px)` });
+		ta.setCssProps({ "--ink-label-height": `${h}px`, "--ink-label-x": `${Math.round(b.x0 + b.pad)}px`, "--ink-label-y": `${Math.round(top)}px` });
 	}
 
 	private nextStreamline() {
@@ -1232,4 +1233,10 @@ function shrinkImage(bmp: ImageBitmap): Decoded {
 	c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
 	bmp.close();
 	return c;
+}
+
+/** now as YYYYMMDDHHmmss, local time (the name Obsidian gives a pasted image) */
+function timestamp(): string {
+	const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
