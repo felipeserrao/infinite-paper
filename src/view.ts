@@ -105,6 +105,7 @@ export class InkView extends TextFileView {
 		this.linksAction.addClass("ink-links-action");
 		this.engine.onLinksChanged = (removed) => this.syncLinkLines(removed);
 		this.engine.onNeedImage = (target) => { void this.loadImage(target); };
+		this.engine.onContextMenu = (sx, sy) => this.showContextMenu(sx, sy);
 		// drop pictures or text from another app (iPad Split View, Finder, a browser)
 		this.stage.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.some((t) => t === "Files" || t === "text/plain")) e.preventDefault(); });
 		this.stage.addEventListener("drop", (e) => {
@@ -113,7 +114,9 @@ export class InkView extends TextFileView {
 			const image = [...d.files].find((f) => f.type.startsWith("image/")) ?? null, text = d.getData("text/plain");
 			if (!image && !text) return;
 			e.preventDefault();
-			this.pasteOutside(image, text);
+			// lands where it was dropped
+			const r = this.stage.getBoundingClientRect();
+			this.pasteOutside(image, text, this.engine.toWorld(e.clientX - r.left, e.clientY - r.top));
 		});
 		this.engine.onSelectionChange = () => this.renderSelBar();
 		this.banner = this.contentEl.createDiv({ cls: "ink-banner is-hidden" });
@@ -136,7 +139,7 @@ export class InkView extends TextFileView {
 			e.preventDefault();
 			const d = e.clipboardData;
 			const image = [...d.files].find((f) => f.type.startsWith("image/")) ?? null;
-			this.pasteContent({ image, text: d.getData("text/plain"), types: [...d.types], readOk: true });
+			this.pasteContent({ image, text: d.getData("text/plain"), readOk: true });
 		});
 	}
 
@@ -968,7 +971,7 @@ export class InkView extends TextFileView {
 	}
 
 	/** toolbar "Paste": read the system clipboard, then paste what's newest */
-	async paste() {
+	async paste(at?: [number, number]) {
 		let image: Blob | null = null, text = "", readOk = false, err = "";
 		const types: string[] = [];
 		try {
@@ -985,32 +988,59 @@ export class InkView extends TextFileView {
 			catch (e2) { err += " / " + String((e2 as Error)?.message ?? e2); }
 		}
 		if (live.settings.devMode) new Notice(`Clipboard ${readOk ? "read" : "not readable"}: ${types.join(", ") || "nothing"}${err ? `\n${err}` : ""}`, 8000);
-		this.pasteContent({ image, text, types, readOk });
+		this.pasteContent({ image, text, readOk, at });
 	}
 
-	private pasteContent(c: { image: Blob | null; text: string; types: string[]; readOk: boolean }) {
+	/**
+	 * Long press with a finger, or right-click: Cut · Copy · Duplicate · Delete for what's selected (the thing under the
+	 * finger is selected first), then Paste and the inserts, which land where you pressed.
+	 */
+	private showContextMenu(sx: number, sy: number) {
+		const at = this.engine.toWorld(sx, sy), r = this.stage.getBoundingClientRect();
+		this.openMenu?.menu.hide();
+		this.toggleMenu("context", (m) => {
+			if (this.engine.selection.length) {
+				m.addItem((i) => i.setTitle("Cut").setIcon("scissors").onClick(() => { this.copySelection(); this.deleteSelection(); }));
+				m.addItem((i) => i.setTitle("Copy").setIcon("clipboard-copy").onClick(() => this.copySelection()));
+				m.addItem((i) => i.setTitle("Duplicate").setIcon("copy-plus").onClick(() => this.engine.duplicateSelection()));
+				m.addItem((i) => i.setTitle("Delete").setIcon("trash-2").onClick(() => this.deleteSelection()));
+				m.addSeparator();
+			}
+			m.addItem((i) => i.setTitle("Paste").setIcon("clipboard-paste").onClick(() => { void this.paste(at); }));
+			m.addItem((i) => i.setTitle("Insert picture…").setIcon("image-plus").onClick(() => this.pickImage(at)));
+			m.addItem((i) => i.setTitle("Insert link to note").setIcon("link").onClick(() => { void this.insertLinkAt(at); }));
+		}, { x: r.left + sx, y: r.top + sy });
+	}
+
+	private async insertLinkAt(at: [number, number]) {
+		if (this.tldraw) { new Notice("This tldraw note is read-only. Make a copy first."); return; }
+		const link = await this.pickNote("Link to a note…");
+		if (link) this.engine.selectLink(this.engine.insertLink(link, at));
+	}
+
+	private pasteContent(c: { image: Blob | null; text: string; readOk: boolean; at?: [number, number] }) {
 		if (this.tldraw) { new Notice("This tldraw note is read-only. Make a copy first."); return; }
 		if (this.unreadable !== null) return;
 		const clip = this.plugin().clip, text = c.text.trim();
 		// our copied ink is the newest thing unless the clipboard now holds other text, or a picture and no text
 		const ours = !!clip && (!clip.synced || !c.readOk || (text ? text === clip.text.trim() : !c.image));
-		if (ours && clip) { this.engine.pasteClip(clip); return; }
-		if (text) { this.pasteText(c.text); return; }
-		if (c.image) { void this.pasteImage(c.image); return; }
+		if (ours && clip) { this.engine.pasteClip(clip, c.at); return; }
+		if (text) { this.pasteText(c.text, c.at); return; }
+		if (c.image) { void this.pasteImage(c.image, c.at); return; }
 		new Notice(c.readOk ? "Nothing to paste. Copy ink with the lasso, or text anywhere." : "Couldn't read the clipboard. Copied ink still pastes; for outside text, allow pasting when asked.");
 	}
 
 	/** a drop from another app */
-	private pasteOutside(image: Blob | null, text: string) {
+	private pasteOutside(image: Blob | null, text: string, at?: [number, number]) {
 		if (this.tldraw) { new Notice("This tldraw note is read-only. Make a copy first."); return; }
 		if (this.unreadable !== null) return;
-		if (image) void this.pasteImage(image); else if (text.trim()) this.pasteText(text);
+		if (image) void this.pasteImage(image, at); else if (text.trim()) this.pasteText(text, at);
 	}
 
 	/** More → Insert picture…: the system's file / photo picker */
-	private pickImage() {
+	private pickImage(at?: [number, number]) {
 		const input = this.contentEl.createEl("input", { cls: "ink-file-input", attr: { type: "file", accept: "image/*" } });
-		input.addEventListener("change", () => { const f = input.files?.[0]; input.remove(); if (f) this.pasteOutside(f, ""); });
+		input.addEventListener("change", () => { const f = input.files?.[0]; input.remove(); if (f) this.pasteOutside(f, "", at); });
 		input.click();
 	}
 
@@ -1018,7 +1048,7 @@ export class InkView extends TextFileView {
 	 * A pasted or dropped picture: saved as a file where the vault keeps attachments (as a pasted image in a note would be),
 	 * then placed in the middle of the view. The drawing only holds a link to the file.
 	 */
-	private async pasteImage(blob: Blob) {
+	private async pasteImage(blob: Blob, at?: [number, number]) {
 		const here = this.file;
 		if (!here) return;
 		try {
@@ -1042,7 +1072,7 @@ export class InkView extends TextFileView {
 			const src = shrinkImage(bmp);
 			this.engine.setImage(target, src);
 			const [w, h] = this.engine.imageSize(pw, ph);
-			this.engine.insertImage({ target, label: file.name, src }, w, h);
+			this.engine.insertImage({ target, label: file.name, src }, w, h, at);
 		} catch (e) {
 			console.error("Infinite Paper: paste picture failed", e);
 			new Notice(`Couldn't paste the picture: ${(e as Error)?.message ?? e}`, 0);
@@ -1060,16 +1090,16 @@ export class InkView extends TextFileView {
 	}
 
 	/** outside text: `[[a note]]` becomes a link box, anything else a text box */
-	private pasteText(raw: string) {
+	private pasteText(raw: string, at?: [number, number]) {
 		const m = /^\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]$/.exec(raw.trim());
 		const dest = m && this.file ? this.app.metadataCache.getFirstLinkpathDest(m[1].trim(), this.file.path) : null;
 		if (dest && this.file) {
-			this.engine.selectLink(this.engine.insertLink({ target: this.app.metadataCache.fileToLinktext(dest, this.file.path), label: dest.basename }));
+			this.engine.selectLink(this.engine.insertLink({ target: this.app.metadataCache.fileToLinktext(dest, this.file.path), label: dest.basename }, at));
 			return;
 		}
 		const MAX = 20000;
 		if (raw.length > MAX) new Notice(`Only the first ${MAX.toLocaleString()} characters were pasted.`);
-		this.engine.insertText(raw.slice(0, MAX));
+		this.engine.insertText(raw.slice(0, MAX), at);
 	}
 
 	// ---------- typed labels: a text field over the box while typing ----------
