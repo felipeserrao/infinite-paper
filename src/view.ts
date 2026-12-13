@@ -130,6 +130,7 @@ export class InkView extends TextFileView {
 		this.scope?.register([], "Backspace", () => { this.deleteSelection(); return false; });
 		this.scope?.register([], "Escape", () => { this.engine.clearSelection(); return false; });
 		this.scope?.register(["Mod"], "d", () => { this.engine.duplicateSelection(); return false; });
+		this.scope?.register(["Mod"], "a", () => { this.selectAll(); return false; });
 		// Cmd/Ctrl+C, X, V arrive as clipboard events: they carry the clipboard itself, so no permission prompt
 		const doc = this.contentEl.doc;
 		this.registerDomEvent(doc, "copy", (e) => this.onClipboardEvent(e, false));
@@ -970,6 +971,25 @@ export class InkView extends TextFileView {
 		new Notice(`Copied ${clip.strokes.length === 1 ? "1 item" : `${clip.strokes.length} items`}. Paste with the clipboard button.`, 2500);
 	}
 
+	/** everything on the page selected, with the lasso tool so it can be dragged */
+	selectAll() {
+		this.setTool("lasso");
+		if (!this.engine.selectAll()) new Notice("The page is empty.");
+	}
+
+	/** the selection as a PNG on the system clipboard (white background), to paste into other apps */
+	copyAsPicture() {
+		const c = this.engine.selectionCanvas();
+		if (!c) { new Notice(this.engine.selection.length ? "Too much is selected to copy as one picture. Select a smaller part." : "Select something first."); return; }
+		// the picture is handed over as a promise, inside the tap (Safari requires it)
+		const png = new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("couldn't make the picture"))), "image/png"));
+		try {
+			navigator.clipboard.write([new ClipboardItem({ "image/png": png })]).then(
+				() => new Notice("Copied as a picture. Paste it in any app.", 2500),
+				(e) => new Notice(`Couldn't copy the picture: ${(e as Error)?.message ?? e}`, 0));
+		} catch (e) { new Notice(`Couldn't copy the picture: ${(e as Error)?.message ?? e}`, 0); }
+	}
+
 	/** toolbar "Paste": read the system clipboard, then paste what's newest */
 	async paste(at?: [number, number]) {
 		let image: Blob | null = null, text = "", readOk = false, err = "";
@@ -1002,13 +1022,20 @@ export class InkView extends TextFileView {
 			if (this.engine.selection.length) {
 				m.addItem((i) => i.setTitle("Cut").setIcon("scissors").onClick(() => { this.copySelection(); this.deleteSelection(); }));
 				m.addItem((i) => i.setTitle("Copy").setIcon("clipboard-copy").onClick(() => this.copySelection()));
+				m.addItem((i) => i.setTitle("Copy as picture").setIcon("image").onClick(() => this.copyAsPicture()));
 				m.addItem((i) => i.setTitle("Duplicate").setIcon("copy-plus").onClick(() => this.engine.duplicateSelection()));
 				m.addItem((i) => i.setTitle("Delete").setIcon("trash-2").onClick(() => this.deleteSelection()));
+				m.addSeparator();
+				const p = this.plugin();
+				m.addItem((i) => i.setTitle("Move to drawing…").setIcon("folder-input").onClick(() => p.transferSelection(this, "move", false)));
+				m.addItem((i) => i.setTitle("Copy to drawing…").setIcon("copy").onClick(() => p.transferSelection(this, "copy", false)));
 				m.addSeparator();
 			}
 			m.addItem((i) => i.setTitle("Paste").setIcon("clipboard-paste").onClick(() => { void this.paste(at); }));
 			m.addItem((i) => i.setTitle("Insert picture…").setIcon("image-plus").onClick(() => this.pickImage(at)));
 			m.addItem((i) => i.setTitle("Insert link to note").setIcon("link").onClick(() => { void this.insertLinkAt(at); }));
+			m.addSeparator();
+			m.addItem((i) => i.setTitle("Select all").setIcon("box-select").onClick(() => this.selectAll()));
 		}, { x: r.left + sx, y: r.top + sy });
 	}
 
