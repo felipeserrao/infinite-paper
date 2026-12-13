@@ -997,22 +997,18 @@ export class InkView extends TextFileView {
 
 	/** toolbar "Paste": read the system clipboard, then paste what's newest */
 	async paste(at?: [number, number]) {
-		let image: Blob | null = null, text = "", readOk = false, err = "";
-		const types: string[] = [];
+		let image: Blob | null = null, text = "", readOk = false;
 		try {
 			for (const it of await navigator.clipboard.read()) {
-				types.push(...it.types);
 				const img = it.types.find((t) => t.startsWith("image/"));
 				if (img && !image) image = await it.getType(img);
 				if (it.types.includes("text/plain")) text = await (await it.getType("text/plain")).text();
 			}
 			readOk = true;
-		} catch (e) {
-			err = String((e as Error)?.message ?? e);
-			try { text = await navigator.clipboard.readText(); readOk = true; if (text) types.push("text/plain"); }
-			catch (e2) { err += " / " + String((e2 as Error)?.message ?? e2); }
+		} catch {
+			// no access to pictures (or an older browser): plain text may still be readable
+			try { text = await navigator.clipboard.readText(); readOk = true; } catch { /* handled below: copied ink still pastes */ }
 		}
-		if (live.settings.devMode) new Notice(`Clipboard ${readOk ? "read" : "not readable"}: ${types.join(", ") || "nothing"}${err ? `\n${err}` : ""}`, 8000);
 		this.pasteContent({ image, text, readOk, at });
 	}
 
