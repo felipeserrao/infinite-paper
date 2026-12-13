@@ -2,7 +2,9 @@
 
 User-facing changes, newest first. Every change that reaches `main` adds a line under **Unreleased** (what changed and why, in a user's words). The session that publishes a release renames **Unreleased** to the version and uses it as the release notes. Older releases: see [GitHub releases](https://github.com/felipeserrao/infinite-paper/releases).
 
-## Unreleased (next: 1.2.0)
+## Unreleased (next: 1.2.1)
+
+## 1.2.0 (2026-12-13)
 
 - **Copy and paste.** Lasso some handwriting, tap **Copy** on the selection bar, and paste it in the same drawing or another one with the new clipboard button next to Undo. With a keyboard: Cmd/Ctrl+C, X, V, plus D to duplicate and A to select everything.
 - **Pictures and screenshots.** Paste a picture from the clipboard, drag one in from another app (iPad Split View, Finder, a browser), or use ⋯ → **Insert picture…**. The picture is saved as a file where your vault keeps attachments, and the drawing links to it, so the drawing stays small and renaming the file keeps working. It sits under the ink: write on it, and what you wrote moves with it. Tap it with the lasso to select it; drag its corner to resize. The eraser never removes a picture.
