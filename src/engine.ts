@@ -132,13 +132,17 @@ export class InkEngine {
 	private undoStack: UndoEntry[] = [];
 	private redoStack: UndoEntry[] = [];
 
-	/** developer mode: a pen log snapshot is ready (the view saves it to a note) */
+	/** keep the pen log (the view turns it on in developer mode and in test builds) */
+	penLogOn = false;
+	/** a pen log snapshot is ready (the view saves it to a note) */
 	onPenLog: (snaps: PenLogSnap[]) => void = () => {};
+	/** pen log totals since the view opened: pen move events, and those that arrived twice (same time and place as the one before) */
+	penStats = { moves: 0, dupMoves: 0, lastT: -1, lastX: 0, lastY: 0, dropped: 0 };
 	/** developer mode: the last raw pointer events, as compact rows (see logEvent) */
 	private penLog: unknown[][] = [];
 	private penLogSnaps: PenLogSnap[] = [];
 	private penLogTimer = 0;
-	private penLogBaseline = false;
+	private penLogBaseline = 0;
 	/** ghost sample filter, per pen stroke. lx/ly/lt: last good sample (screen px, ms); n: good samples so far; skip: samples
 	 * still to drop; restart: the stroke's first point was the ghost, so it starts over at the sample that ends the skip;
 	 * pend: a suspect sample waiting for the next one; dx/dy/t0: where and when the pen went down */
@@ -1059,7 +1063,8 @@ export class InkEngine {
 		if (cancelled || ghost) this.cancelDraw();
 		else this.endDraw();
 		if (e.pointerType === "pen" && !cancelled && !ghost) { this.penUpPt = this.local(e); this.penUpAt = performance.now(); }
-		if (live.settings.devMode && !this.penLogBaseline && e.pointerType === "pen") { this.penLogBaseline = true; this.logSnap("baseline: an ordinary stroke"); }
+		// the first pen stroke, then one in every 150, is logged as a baseline (what ordinary input looks like)
+		if (this.penLogOn && e.pointerType === "pen" && this.penLogBaseline++ % 150 === 0) this.logSnap("baseline: an ordinary stroke");
 		if (this.toolBeforeEraser) { this.tool = this.toolBeforeEraser; this.toolBeforeEraser = null; }
 	}
 
@@ -1123,7 +1128,13 @@ export class InkEngine {
 	 * then for a move its extra samples as [ms before the event, x, y, pointer id if different]].
 	 */
 	private logEvent(kind: string, e: PointerEvent) {
-		if (!live.settings.devMode) return;
+		if (!this.penLogOn) return;
+		if (kind === "m" && e.pointerType === "pen") {
+			const st = this.penStats;
+			st.moves++;
+			if (e.timeStamp === st.lastT && e.clientX === st.lastX && e.clientY === st.lastY) st.dupMoves++;
+			st.lastT = e.timeStamp; st.lastX = e.clientX; st.lastY = e.clientY;
+		}
 		const r1 = (v: number) => Math.round(v * 10) / 10;
 		const row: unknown[] = [r1(e.timeStamp), kind, e.pointerType.charAt(0), e.pointerId, r1(e.clientX), r1(e.clientY)];
 		if (kind === "m" && e.getCoalescedEvents) {
@@ -1139,7 +1150,8 @@ export class InkEngine {
 
 	/** Developer mode: keep the recent raw events under a reason, a moment later so what followed is included too */
 	private logSnap(why: string) {
-		if (!live.settings.devMode) return;
+		if (!why.startsWith("baseline")) this.penStats.dropped++;
+		if (!this.penLogOn) return;
 		const at = new Date().toISOString(), t = Math.round(performance.now());
 		window.clearTimeout(this.penLogTimer);
 		const snap: PenLogSnap = { why, at, t, tool: this.tool, events: [] };

@@ -94,6 +94,8 @@ export class InkView extends TextFileView {
 		};
 		this.engine.onFingerPan = () => this.maybeTouchHint();
 		this.engine.onPenLog = (snaps) => { void this.savePenLog(snaps); };
+		// test builds (version like 1.2.3-goal.4) always keep the pen log
+		this.engine.penLogOn = live.settings.devMode || this.plugin().manifest.version.includes("-");
 		this.engine.onViewChange = () => this.updateOverlays();
 		this.engine.onEditText = (box) => this.editBoxText(box);
 		// (0.9.4–0.9.8 faded the toolbars while writing; removed in 0.9.9: it flickered on every word)
@@ -537,7 +539,16 @@ export class InkView extends TextFileView {
 	private touchAction!: HTMLElement;
 	/** developer mode: the pen log (raw pointer events around each dropped ghost sample) goes to a note, so it syncs off the tablet */
 	private async savePenLog(snaps: PenLogSnap[]) {
-		const head = { plugin: this.plugin().manifest.version, switches: expLabel(), dpr: window.devicePixelRatio, screen: [window.innerWidth, window.innerHeight], touchDraws: this.engine.touchDraws };
+		// how often the screen redraws right now (ms between frames, median of 12)
+		const gaps: number[] = [];
+		await new Promise<void>((done) => {
+			let last = 0;
+			const tick = (now: number) => { if (last) gaps.push(Math.round((now - last) * 10) / 10); last = now; if (gaps.length < 12) window.requestAnimationFrame(tick); else done(); };
+			window.requestAnimationFrame(tick);
+		});
+		gaps.sort((a, b) => a - b);
+		const st = this.engine.penStats;
+		const head = { plugin: this.plugin().manifest.version, switches: expLabel(), frameMs: gaps[6], penMoves: st.moves, penMovesTwice: st.dupMoves, ghostsDropped: st.dropped, strokes: this.engine.store.strokes.size, dpr: window.devicePixelRatio, screen: [window.innerWidth, window.innerHeight], touchDraws: this.engine.touchDraws };
 		const rows = snaps.map((s) => JSON.stringify(s));
 		const text = "Raw pointer events around each ghost pen sample Infinite Paper dropped (developer mode). Safe to delete.\n\n```json\n" + JSON.stringify(head) + "\n" + rows.join("\n") + "\n```\n";
 		try { await this.app.vault.adapter.write(PEN_LOG_PATH, text); } catch { /* the log is best effort */ }
