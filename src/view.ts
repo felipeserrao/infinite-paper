@@ -1,6 +1,6 @@
 import { exp, saveExp, expLabel, EXP_DEFAULTS, EXP_TLDRAW, Exp } from "./exp";
 import { Menu, MenuPositionDef, Notice, TFile, TextFileView, WorkspaceLeaf, sanitizeHTMLToDom, setIcon } from "obsidian";
-import { Clip, InkEngine, ShapeKind, Tool } from "./engine";
+import { Clip, InkEngine, PenLogSnap, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
 import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, setImageLinks, splitMarkdown } from "./mdformat";
 import { NotePicker } from "./picker";
@@ -9,6 +9,8 @@ import { importTldraw, isTldrawMarkdown } from "./tldraw-import";
 import type InfinitePaperPlugin from "./main";
 
 /** per device (Obsidian local storage): touch drawing on, a pen has been used here, the touch hint was shown */
+/** developer mode: where the pen log is written (vault root, so it syncs) */
+const PEN_LOG_PATH = "Infinite Paper pen log.md";
 const TOUCH_DRAWS_KEY = "infinite-paper-touch-draws", PEN_SEEN_KEY = "infinite-paper-pen-seen", TOUCH_HINT_KEY = "infinite-paper-touch-hint-shown";
 
 /** one tap of "Make bigger" (and its inverse for "Make smaller") */
@@ -91,6 +93,7 @@ export class InkView extends TextFileView {
 			if (this.app.loadLocalStorage(PEN_SEEN_KEY) !== true) this.app.saveLocalStorage(PEN_SEEN_KEY, true);
 		};
 		this.engine.onFingerPan = () => this.maybeTouchHint();
+		this.engine.onPenLog = (snaps) => { void this.savePenLog(snaps); };
 		this.engine.onViewChange = () => this.updateOverlays();
 		this.engine.onEditText = (box) => this.editBoxText(box);
 		// (0.9.4–0.9.8 faded the toolbars while writing; removed in 0.9.9: it flickered on every word)
@@ -532,6 +535,14 @@ export class InkView extends TextFileView {
 	}
 
 	private touchAction!: HTMLElement;
+	/** developer mode: the pen log (raw pointer events around each dropped ghost sample) goes to a note, so it syncs off the tablet */
+	private async savePenLog(snaps: PenLogSnap[]) {
+		const head = { plugin: this.plugin().manifest.version, switches: expLabel(), dpr: window.devicePixelRatio, screen: [window.innerWidth, window.innerHeight], touchDraws: this.engine.touchDraws };
+		const rows = snaps.map((s) => JSON.stringify(s));
+		const text = "Raw pointer events around each ghost pen sample Infinite Paper dropped (developer mode). Safe to delete.\n\n```json\n" + JSON.stringify(head) + "\n" + rows.join("\n") + "\n```\n";
+		try { await this.app.vault.adapter.write(PEN_LOG_PATH, text); } catch { /* the log is best effort */ }
+	}
+
 	private toggleTouch() {
 		this.setTouch(!this.engine.touchDraws);
 		this.app.saveLocalStorage(TOUCH_DRAWS_KEY, this.engine.touchDraws);
