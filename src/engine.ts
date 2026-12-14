@@ -20,6 +20,9 @@ type UndoEntry =
 /** copied ink, detached from any drawing: the strokes, their bounds, and their typed words (see copySelection) */
 export interface Clip { strokes: Stroke[]; bounds: Rect; text: string }
 
+/** developer mode pen log: why it was taken, when, the tool, and the raw events around it (rows as in logEvent) */
+export interface PenLogSnap { why: string; at: string; t: number; tool: string; events: unknown[][] }
+
 const MIN_ZOOM = 0.03, MAX_ZOOM = 6;
 /** a selection is drawn at least this wide/tall on screen, and can be grabbed this far outside its outline (px) */
 const SEL_MIN_PX = 24, GRAB_MARGIN_PX = 16;
@@ -34,6 +37,19 @@ const PAN_START_PX = 10, PALM_COOLDOWN_MS = 500;
  * the pen lifted, this soon after, is ignored; a zoom starts only once each of the two fingers has moved this far (px)
  */
 const ZOOM_COOLDOWN_MS = 1200, PALM_NEAR_PX = 200, PALM_NEAR_MS = 1500, PINCH_EACH_PX = 6;
+/**
+ * ghost pen samples: the tablet now and then reports the pen far from where it is for one sample (on one axis, by hundreds
+ * of px), then swings back over the next few. A sample is suspect when it lands more than JUMP_PX from the last one at more
+ * than JUMP_SPEED px/ms (no hand does that); the next sample tells which of the two was wrong, and SETTLE more are dropped.
+ */
+const JUMP_PX = 60, JUMP_SPEED = 6, SETTLE = 2;
+/**
+ * ghost dots: a pen "tap" that never moved, lasted under DOT_MS, soon (DOT_RECENT_MS) after the pen lifted, level with
+ * where it lifted on one axis (within DOT_ALIGN_PX) and more than DOT_FAR_PX away on the other
+ */
+const DOT_MS = 60, DOT_RECENT_MS = 3000, DOT_ALIGN_PX = 12, DOT_FAR_PX = 120;
+/** developer mode pen log: raw events kept, and snapshots kept */
+const PEN_LOG_EVENTS = 140, PEN_LOG_SNAPS = 20;
 const FRAME_BUDGET_MS = 7;
 /** eraser reach, in screen px (the ring around the eraser icon shows it) */
 const ERASER_PX = 8;
@@ -115,6 +131,23 @@ export class InkEngine {
 
 	private undoStack: UndoEntry[] = [];
 	private redoStack: UndoEntry[] = [];
+
+	/** developer mode: a pen log snapshot is ready (the view saves it to a note) */
+	onPenLog: (snaps: PenLogSnap[]) => void = () => {};
+	/** developer mode: the last raw pointer events, as compact rows (see logEvent) */
+	private penLog: unknown[][] = [];
+	private penLogSnaps: PenLogSnap[] = [];
+	private penLogTimer = 0;
+	private penLogBaseline = false;
+	/** ghost sample filter, per pen stroke. lx/ly/lt: last good sample (screen px, ms); n: good samples so far; skip: samples
+	 * still to drop; restart: the stroke's first point was the ghost, so it starts over at the sample that ends the skip;
+	 * pend: a suspect sample waiting for the next one; dx/dy/t0: where and when the pen went down */
+	private pf = { lx: 0, ly: 0, lt: 0, n: 0, skip: 0, restart: false, pend: null as null | { x: number; y: number }, dx: 0, dy: 0, t0: 0 };
+	/** where and when the pen last lifted after real ink (screen px, ms) */
+	private penUpPt: [number, number] = [-1e9, -1e9];
+	private penUpAt = 0;
+	/** the samples of the previous pen event (x, y, x, y…): the tablet can repeat them at the head of the next event's list */
+	private lastBatch: number[] = [];
 
 	// input state
 	private drawPointer: number | null = null;
@@ -776,6 +809,7 @@ export class InkEngine {
 		if (menu) { this.live.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); return; }
 		const [x, y] = this.local(e);
 		const isTouch = e.pointerType === "touch";
+		this.logEvent("d", e);
 		this.lastPointer = [x, y];
 		if (!isTouch && e.pointerType !== "mouse") { this.lastPenAt = performance.now(); this.tap = null; }
 		this.endHold();
@@ -878,6 +912,7 @@ export class InkEngine {
 	}
 
 	private onMove(e: PointerEvent) {
+		this.logEvent("m", e);
 		if (this.mousePan && e.pointerId === this.mousePan.id) {
 			const [x, y] = this.local(e);
 			this.cam.x = this.mousePan.cam.x + (x - this.mousePan.x);
@@ -907,8 +942,22 @@ export class InkEngine {
 		const list = evs.length ? evs : [e];
 		const r = this.live.getBoundingClientRect();
 		if (!this.oldestPending) this.oldestPending = list[0].timeStamp || e.timeStamp;
-		this.perf.strokeEvts += list.length;
-		for (const ev of list) this.drawMove(ev.clientX - r.left, ev.clientY - r.top);
+		// samples already drawn with the previous event are skipped (seen on iPad: a b c, then a b c d)
+		let from = 0;
+		const prev = this.lastBatch;
+		if (prev.length && list.length * 2 >= prev.length) {
+			from = prev.length / 2;
+			for (let i = 0; i < prev.length; i += 2) if (list[i / 2].clientX !== prev[i] || list[i / 2].clientY !== prev[i + 1]) { from = 0; break; }
+		}
+		this.lastBatch = [];
+		for (const ev of list) this.lastBatch.push(ev.clientX, ev.clientY);
+		this.perf.strokeEvts += list.length - from;
+		const pen = this.drawPointerType === "pen";
+		for (let i = from; i < list.length; i++) {
+			const ev = list[i], x = ev.clientX - r.left, y = ev.clientY - r.top;
+			if (pen && !this.penSampleOk(x, y, ev.timeStamp || e.timeStamp)) continue;
+			this.drawMove(x, y);
+		}
 		this.drawMoveEnd();
 	}
 
@@ -949,6 +998,7 @@ export class InkEngine {
 	}
 
 	private onUp(e: PointerEvent, cancelled: boolean) {
+		this.logEvent(cancelled ? "c" : "u", e);
 		if (e.pointerType === "pen") { this.lastPenAt = performance.now(); this.lastPenPt = this.local(e); }
 		this.endHold();
 		if (this.mousePan && e.pointerId === this.mousePan.id) {
@@ -972,9 +1022,101 @@ export class InkEngine {
 		}
 		if (e.pointerId !== this.drawPointer) return;
 		this.touches.delete(e.pointerId);
-		if (cancelled) this.cancelDraw();
+		const ghost = e.pointerType === "pen" && !cancelled && this.ghostStroke();
+		if (ghost) this.logSnap(ghost);
+		if (cancelled || ghost) this.cancelDraw();
 		else this.endDraw();
+		if (e.pointerType === "pen" && !cancelled && !ghost) { this.penUpPt = this.local(e); this.penUpAt = performance.now(); }
+		if (live.settings.devMode && !this.penLogBaseline && e.pointerType === "pen") { this.penLogBaseline = true; this.logSnap("baseline: an ordinary stroke"); }
 		if (this.toolBeforeEraser) { this.tool = this.toolBeforeEraser; this.toolBeforeEraser = null; }
+	}
+
+	/**
+	 * Ghost sample filter: false = don't draw this pen sample. A sample that jumps impossibly far is held back; the next
+	 * one shows which was wrong. Back near the stroke: the far sample was a ghost. Still far, at the very start of a
+	 * stroke: the pen-down point was the ghost, so the stroke starts over where the pen really is.
+	 */
+	private penSampleOk(x: number, y: number, t: number): boolean {
+		const f = this.pf;
+		if (f.skip > 0) {
+			if (--f.skip === 0) {
+				f.lx = x; f.ly = y; f.lt = t;
+				if (f.restart) { f.restart = false; this.restartStroke(x, y); }
+			}
+			return false;
+		}
+		if (f.pend) {
+			const p = f.pend, back = Math.hypot(x - f.lx, y - f.ly) <= Math.hypot(x - p.x, y - p.y);
+			f.pend = null;
+			if (back) { f.skip = SETTLE; this.logSnap("ghost sample dropped"); return false; }
+			if (f.n < 3) { f.restart = true; f.skip = SETTLE; this.logSnap("ghost pen-down: stroke restarted"); return false; }
+			// well into a stroke and the pen stays there: not the ghost pattern, keep it
+			f.lx = x; f.ly = y; f.lt = t; f.n++;
+			return true;
+		}
+		const d = Math.hypot(x - f.lx, y - f.ly);
+		if (d > JUMP_PX && d / Math.max(t - f.lt, 4) > JUMP_SPEED) { f.pend = { x, y }; return false; }
+		f.lx = x; f.ly = y; f.lt = t; f.n++;
+		return true;
+	}
+
+	/** the stroke so far was drawn from a ghost pen-down: begin it again at this screen point */
+	private restartStroke(x: number, y: number) {
+		const [wx, wy] = this.toWorld(x, y);
+		if (this.tool === "pen" && !this.moving && !this.resizing && !this.arrowEdit) {
+			this.livePts = [wx, wy]; this.lastRecorded = [wx, wy]; this.mergeNext = false; this.penTap = null;
+			this.clearLive();
+		} else if (this.tool === "lasso" && !this.moving && !this.resizing && !this.arrowEdit) this.lassoPts = [wx, wy];
+	}
+
+	/** at pen-up: was this whole stroke a ghost? Returns why, or "" for real ink. */
+	private ghostStroke(): string {
+		const f = this.pf;
+		if (this.tool !== "pen" || this.moving || this.resizing || this.arrowEdit || this.penTap) return "";
+		// the pen-down point was a ghost and the pen lifted before the stroke could start over
+		if (f.restart) return "ghost stroke dropped (pen-down was a ghost)";
+		if (this.livePts.length > 4 || f.n > 3) return "";
+		const p = this.livePts, n = p.length;
+		if (n === 4 && Math.hypot(p[2] - p[0], p[3] - p[1]) * this.cam.z > 3) return "";
+		const now = performance.now();
+		if (now - f.t0 > DOT_MS || now - this.penUpAt > DOT_RECENT_MS) return "";
+		const ax = Math.abs(f.dx - this.penUpPt[0]), ay = Math.abs(f.dy - this.penUpPt[1]);
+		const level = (ax < DOT_ALIGN_PX && ay > DOT_FAR_PX) || (ay < DOT_ALIGN_PX && ax > DOT_FAR_PX);
+		// a suspect sample was still waiting when the pen lifted: the "stroke" was a ghost point and a jump
+		return level || f.pend ? "ghost dot dropped" : "";
+	}
+
+	/**
+	 * Developer mode: remember a raw pointer event. Row: [ms, kind (d/m/u/c), pointer type initial, pointer id, x, y,
+	 * then for a move its extra samples as [ms before the event, x, y, pointer id if different]].
+	 */
+	private logEvent(kind: string, e: PointerEvent) {
+		if (!live.settings.devMode) return;
+		const r1 = (v: number) => Math.round(v * 10) / 10;
+		const row: unknown[] = [r1(e.timeStamp), kind, e.pointerType.charAt(0), e.pointerId, r1(e.clientX), r1(e.clientY)];
+		if (kind === "m" && e.getCoalescedEvents) {
+			for (const c of e.getCoalescedEvents()) {
+				const s = [r1(e.timeStamp - c.timeStamp), r1(c.clientX), r1(c.clientY)];
+				if (c.pointerId !== e.pointerId) s.push(c.pointerId);
+				row.push(s);
+			}
+		}
+		this.penLog.push(row);
+		if (this.penLog.length > PEN_LOG_EVENTS) this.penLog.shift();
+	}
+
+	/** Developer mode: keep the recent raw events under a reason, a moment later so what followed is included too */
+	private logSnap(why: string) {
+		if (!live.settings.devMode) return;
+		const at = new Date().toISOString(), t = Math.round(performance.now());
+		window.clearTimeout(this.penLogTimer);
+		const snap: PenLogSnap = { why, at, t, tool: this.tool, events: [] };
+		this.penLogSnaps.push(snap);
+		if (this.penLogSnaps.length > PEN_LOG_SNAPS) this.penLogSnaps.shift();
+		this.penLogTimer = window.setTimeout(() => {
+			for (const s of this.penLogSnaps) if (!s.events.length) s.events = this.penLog.slice();
+			this.onPenLog(this.penLogSnaps);
+		}, 400);
 	}
 
 	private inPenMode() { return this.penMode && !this.touchDraws && this.penOnly(); }
@@ -1025,6 +1167,8 @@ export class InkEngine {
 	private startDraw(e: PointerEvent, x: number, y: number) {
 		this.drawPointer = e.pointerId;
 		this.drawPointerType = e.pointerType;
+		this.pf = { lx: x, ly: y, lt: e.timeStamp, n: 0, skip: 0, restart: false, pend: null, dx: x, dy: y, t0: performance.now() };
+		this.lastBatch = [];
 		const [wx, wy] = this.toWorld(x, y);
 		// a selection (lasso, or a link box picked with a pencil tap): handle = resize, inside = move
 		if (this.tool !== "eraser" && this.selection.length && this.selBox) {
