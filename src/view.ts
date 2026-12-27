@@ -1040,7 +1040,7 @@ export class InkView extends TextFileView {
 			if (!this.editOn || e.button > 0) return;
 			const r = el.getBoundingClientRect();
 			let ghost: HTMLElement | null = null, drop: DropTarget | null = null;
-			el.setPointerCapture(e.pointerId);
+			try { el.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone: the drag just ends early */ }
 			const move = (ev: PointerEvent) => {
 				if (ev.pointerId !== e.pointerId) return;
 				if (!ghost) {
@@ -1115,7 +1115,7 @@ export class InkView extends TextFileView {
 		grip.addEventListener("pointerdown", (e) => {
 			if (!this.editOn || e.button > 0) return;
 			let edge: ToolbarPosition | null = null;
-			grip.setPointerCapture(e.pointerId);
+			try { grip.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone: the drag just ends early */ }
 			const show = (p: ToolbarPosition | null) => {
 				this.edgeHint.toggleClass("is-hidden", !p);
 				for (const q of POSITIONS) this.edgeHint.toggleClass("is-" + q, q === p);
