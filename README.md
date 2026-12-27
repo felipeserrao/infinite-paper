@@ -38,8 +38,9 @@
 ## Usage
 
 - **New drawing:** use the ribbon icon or the command **Infinite Paper: New drawing**.
-- **Toolbar (top right):** pen/eraser, lasso/box select, color, size, and the hand for moving the page. Tap a button again to switch to its other mode.
-- **Actions (bottom right):** undo, add page line, and **More** (redo, sizes L/XL, insert link, touch drawing).
+- **Toolbar (top right):** pen/eraser, lasso/box select, color, size, shapes and text. Tap a button again to switch to its other mode.
+- **Actions (bottom right):** the hand for moving the page, undo, paste, add page line, and **More** (redo, insert link, insert picture, touch drawing).
+- **Make the toolbar yours:** in Settings → Toolbar, pick a layout (*Infinite Paper*, *Classic* with one button per tool, or *Minimal*) and the edge it sits on (right, left, top or bottom). For your own layout, choose **More → Edit toolbar** and drag the buttons where you want them: reorder them, move them into the More menu, or hide them.
 - **Header:** links panel, palm guard, open as markdown, save. Drawings also save automatically about 2 seconds after each change.
 - **Moving around:** pinch or two-finger drag. On desktop, scroll to move and ctrl/cmd-scroll to zoom.
 
