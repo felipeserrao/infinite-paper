@@ -336,3 +336,120 @@ body:not(.is-mobile) .infinite-paper-view .ink-actions { bottom: 36px; }
 
 /* More → Insert picture: the hidden file input */
 .infinite-paper-view .ink-file-input { display: none; }
+
+/* ===== menu as data: buttons can sit in the tool block or in the actions row, so both get the same looks ===== */
+.infinite-paper-view .ink-actions .ink-split .ink-half-in svg { width: 18px; height: 18px; stroke-width: 2px; }
+.infinite-paper-view .ink-toolbar.is-empty { display: none; }
+/* the tool block wraps instead of scrolling, so the round badge on its corner is never cut off */
+.infinite-paper-view .ink-toolbar { max-height: none; }
+
+/* ===== menu position: the tool block on the left, top or bottom edge (right is the default, above) ===== */
+/* left: the mirror image. The actions row and the zoom chip swap corners too. */
+.infinite-paper-view.ink-pos-left .ink-toolbar, .infinite-paper-view.ink-pos-left .ink-actions { right: auto; left: 8px; }
+.infinite-paper-view.ink-pos-left .ink-zoom { left: auto; right: 8px; }
+body:not(.is-mobile) .infinite-paper-view.ink-pos-left .ink-actions { bottom: 8px; }
+body:not(.is-mobile) .infinite-paper-view.ink-pos-left .ink-zoom { bottom: 36px; } /* desktop status bar */
+.infinite-paper-view.ink-pos-left .ink-toolbar .ink-btn.ink-pinbtn { left: auto; right: -9px; }
+.infinite-paper-view.ink-pos-left.ink-tools-collapsed .ink-toolbar {
+	left: 0; right: auto; border-right: .5px solid rgba(0,0,0,.09); border-left: none; border-radius: 0 14px 14px 0;
+}
+.infinite-paper-view.ink-pos-left.ink-tools-collapsed .ink-toolbar .ink-btn.ink-edge-tab { order: 99; }
+
+/* top and bottom: one row in the middle of the edge; it wraps onto a second row when the page is narrow */
+.infinite-paper-view.ink-pos-top .ink-toolbar, .infinite-paper-view.ink-pos-bottom .ink-toolbar {
+	right: auto; left: 50%; transform: translateX(-50%);
+	display: flex; flex-flow: row wrap; justify-content: center; width: max-content; max-width: calc(100% - 16px);
+}
+.infinite-paper-view.ink-pos-top .ink-toolbar .ink-btn.ink-edge-tab, .infinite-paper-view.ink-pos-bottom .ink-toolbar .ink-btn.ink-edge-tab {
+	order: 99; width: 26px; height: 44px; line-height: 44px;
+}
+.infinite-paper-view.ink-pos-top.ink-tools-collapsed .ink-toolbar {
+	top: 0; border-right: .5px solid rgba(0,0,0,.09); border-top: none; border-radius: 0 0 14px 14px;
+}
+.infinite-paper-view.ink-pos-bottom .ink-toolbar { top: auto; bottom: 8px; }
+.infinite-paper-view.ink-pos-bottom.ink-tools-collapsed .ink-toolbar {
+	bottom: 0; border-right: .5px solid rgba(0,0,0,.09); border-bottom: none; border-radius: 14px 14px 0 0;
+}
+.infinite-paper-view.ink-pos-bottom .ink-toolbar .ink-btn.ink-pinbtn { top: auto; bottom: -9px; }
+/* tools along the top: the notes that sit at the top centre move under them */
+.infinite-paper-view.ink-pos-top .ink-penmode, .infinite-paper-view.ink-pos-top .ink-banner { top: 64px; }
+/* tools along the bottom: the actions row and the zoom chip go to the top corners */
+.infinite-paper-view.ink-pos-bottom .ink-actions, body:not(.is-mobile) .infinite-paper-view.ink-pos-bottom .ink-actions { bottom: auto; top: 8px; }
+.infinite-paper-view.ink-pos-bottom .ink-zoom { bottom: auto; top: 8px; }
+.infinite-paper-view.ink-pos-bottom .ink-penmode, .infinite-paper-view.ink-pos-bottom .ink-banner { top: 64px; }
+
+/* ===== Edit toolbar (More → Edit toolbar): drag buttons between the block, the actions row and the two lists ===== */
+.infinite-paper-view .ink-scrim { position: absolute; inset: 0; z-index: 1; background: rgba(255,255,255,.6); touch-action: none; }
+.infinite-paper-view .ink-scrim.is-hidden, .infinite-paper-view .ink-edit.is-hidden,
+.infinite-paper-view .ink-drop-mark.is-hidden, .infinite-paper-view .ink-edge-hint.is-hidden { display: none; }
+.infinite-paper-view.ink-editing .ink-toolbar, .infinite-paper-view.ink-editing .ink-actions {
+	z-index: 5; outline: 1.5px dashed #24272c; outline-offset: 2px; min-width: 54px; min-height: 54px;
+}
+.infinite-paper-view.ink-editing .ink-toolbar.is-empty { display: grid; }
+.infinite-paper-view.ink-editing [data-item] { touch-action: none; cursor: grab; }
+.infinite-paper-view.ink-editing [data-item].is-selected { outline: 2px solid #3b82f6; outline-offset: 1px; }
+.infinite-paper-view.ink-editing [data-item].is-dragging { opacity: .25; }
+.infinite-paper-view.ink-editing [data-zone].is-drop-zone { outline: 2px solid #3b82f6; }
+/* the grip takes the pin badge's corner while arranging */
+.infinite-paper-view .ink-toolbar .ink-btn.ink-gripbtn { display: none; touch-action: none; cursor: grab; }
+.infinite-paper-view.ink-editing .ink-toolbar .ink-btn.ink-pinbtn { display: none; }
+.infinite-paper-view.ink-editing .ink-toolbar .ink-btn.ink-gripbtn { display: flex; background: #24272c; color: #fff; }
+.infinite-paper-view.ink-editing .ink-toolbar .ink-btn.ink-edge-tab { display: none; }
+
+.infinite-paper-view .ink-edit {
+	position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%);
+	width: min(460px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow-y: auto;
+	display: flex; flex-direction: column; gap: 8px; padding: 14px;
+	background: rgba(255,255,255,.94);
+	-webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6);
+	border: .5px solid rgba(0,0,0,.09); border-radius: 14px;
+	box-shadow: 0 10px 30px rgba(20,24,40,.16), 0 1px 2px rgba(20,24,40,.08);
+	color: #24272c; font-size: 13px; line-height: 1.4; user-select: none; -webkit-user-select: none; touch-action: manipulation;
+}
+/* keep clear of the tool block when it is on a side */
+.infinite-paper-view.ink-pos-right .ink-edit { left: calc(50% - 56px); width: min(460px, calc(100% - 136px)); }
+.infinite-paper-view.ink-pos-left .ink-edit { left: calc(50% + 56px); width: min(460px, calc(100% - 136px)); }
+.infinite-paper-view .ink-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.infinite-paper-view .ink-edit-title { font-size: 16px; font-weight: 600; }
+.infinite-paper-view .ink-edit-help { color: #666; }
+.infinite-paper-view .ink-edit-label { font-weight: 600; margin-top: 4px; }
+.infinite-paper-view .ink-edit-list {
+	display: flex; flex-wrap: wrap; gap: 6px; min-height: 54px; padding: 6px; align-items: center;
+	border-radius: 10px; background: rgba(0,0,0,.04); border: 1px dashed rgba(0,0,0,.2);
+}
+.infinite-paper-view .ink-edit-empty { color: #777; }
+.infinite-paper-view .ink-edit-list .ink-edit-empty { padding: 0 6px; }
+.infinite-paper-view .ink-edit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: .5px solid rgba(0,0,0,.1); }
+.infinite-paper-view .ink-edit-row button { height: 32px; padding: 0 10px; font-size: 13px; }
+.infinite-paper-view .ink-edit-row .ink-edit-empty { flex: 1 1 100%; }
+.infinite-paper-view .ink-chip {
+	display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 10px 0 2px;
+	border-radius: 10px; background: #fff; border: .5px solid rgba(0,0,0,.14); font-weight: 500;
+}
+/* inside a chip the button is only a picture of itself */
+.infinite-paper-view .ink-chip .ink-btn.ink-btn.ink-btn { width: 36px; height: 36px; min-width: 0; min-height: 0; padding: 0; margin: 0; pointer-events: none; box-shadow: none; }
+.infinite-paper-view .ink-chip .ink-btn svg { width: 20px; height: 20px; }
+.infinite-paper-view .ink-chip .ink-split .ink-half-in { width: 18px; height: 18px; }
+.infinite-paper-view .ink-chip .ink-split .ink-half-in svg { width: 15px; height: 15px; }
+
+/* the button being dragged follows the pen; size and place come from the view as variables (see wireDrag) */
+.infinite-paper-view .ink-drag-ghost.ink-drag-ghost {
+	position: absolute; left: 0; top: 0; z-index: 10; margin: 0; pointer-events: none; transition: none;
+	width: var(--ink-ghost-w); height: var(--ink-ghost-h); min-width: 0; min-height: 0;
+	transform: translate(var(--ink-ghost-x, 0), var(--ink-ghost-y, 0));
+	background: #fff; border-radius: 10px; box-shadow: 0 8px 22px rgba(20,24,40,.28); opacity: .95; outline: none;
+}
+.infinite-paper-view .ink-btn.ink-drag-ghost { padding: 0; }
+.infinite-paper-view .ink-btn.ink-drag-ghost svg { width: 22px; height: 22px; stroke-width: 1.75px; }
+.infinite-paper-view .ink-btn.ink-drag-ghost.ink-split .ink-half-in svg { width: 18px; height: 18px; stroke-width: 2px; }
+/* blue bar where the dragged button would land */
+.infinite-paper-view .ink-drop-mark {
+	position: absolute; left: 0; top: 0; z-index: 9; width: 3px; height: var(--ink-mark-h, 44px); border-radius: 2px;
+	background: #3b82f6; pointer-events: none; transform: translate(var(--ink-mark-x, 0), var(--ink-mark-y, 0));
+}
+/* blue band on the edge the tool block would move to */
+.infinite-paper-view .ink-edge-hint { position: absolute; z-index: 9; pointer-events: none; background: rgba(59,130,246,.28); }
+.infinite-paper-view .ink-edge-hint.is-left { left: 0; top: 0; bottom: 0; width: 64px; }
+.infinite-paper-view .ink-edge-hint.is-right { right: 0; top: 0; bottom: 0; width: 64px; }
+.infinite-paper-view .ink-edge-hint.is-top { left: 0; right: 0; top: 0; height: 64px; }
+.infinite-paper-view .ink-edge-hint.is-bottom { left: 0; right: 0; bottom: 0; height: 64px; }

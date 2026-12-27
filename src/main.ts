@@ -28,6 +28,13 @@ export default class InfinitePaperPlugin extends Plugin {
 		live.settings = this.settings;
 	}
 
+	/** the menu's layout or position changed: draw it again in every open drawing */
+	refreshToolbars() {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+			if (leaf.view instanceof InkView) leaf.view.refreshToolbar();
+		}
+	}
+
 	async saveSettings() {
 		await this.saveData({ settings: this.settings, diag: this.settings.devMode ? this.diag : undefined });
 	}

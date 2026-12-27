@@ -4,7 +4,8 @@ import { Clip, InkEngine, PenLogSnap, ShapeKind, Tool } from "./engine";
 import type { LinkInfo, Stroke } from "./store";
 import { addBacklinks, joinMarkdown, parseBacklinks, setBacklinks, setImageLinks, splitMarkdown } from "./mdformat";
 import { NotePicker } from "./picker";
-import { live } from "./settings";
+import { applyPreset, live } from "./settings";
+import { PAIRS, POSITIONS, PRESETS, PresetId, ToolbarLayout, ToolbarPosition, Zone, hiddenItems, isPreset, joinPair, moveItem, normalizeLayout, pairOf, splitPair, zoneOf } from "./toolbar";
 import { importTldraw, isTldrawMarkdown } from "./tldraw-import";
 import type InfinitePaperPlugin from "./main";
 
@@ -26,6 +27,31 @@ function setSvg(el: HTMLElement, markup: string) { el.empty(); el.append(sanitiz
 
 const COLORS: [string, string][] = [["#1e1e1e", "Black"], ["#e03131", "Red"]];
 const SIZES: [string, number][] = [["S", 3], ["M", 4.5]];
+
+/** fills a button (or half of a paired button) with its icon */
+type Fill = (el: HTMLElement) => void;
+/** one button of the menu */
+interface ToolItem {
+	/** tooltip on the button */
+	label: string;
+	/** its name in the More menu and in the "Edit toolbar" lists */
+	title: string;
+	/** icon name: on the button (unless `draw` is given) and in the More menu */
+	icon: string;
+	/** a drawn icon for the button, where no stock icon fits */
+	draw?: Fill;
+	run: () => void;
+	/** in use right now: ringed on the bar, ticked in the More menu */
+	on?: () => boolean;
+	/** an on/off switch rather than a tool */
+	check?: boolean;
+	/** a paired button: its two halves, which half is current, and whether the pair is the tool in use */
+	split?: { halves: [Fill, Fill]; mode: () => 0 | 1; active: () => boolean; tool?: boolean };
+	/** extra listeners for the button (the hand's press-and-hold) */
+	wire?: (b: HTMLElement) => void;
+}
+/** where a dragged button would land while arranging the menu */
+interface DropTarget { zone: Zone | "hidden"; zoneEl: HTMLElement; before: string | null; mark: { x: number; y: number; h: number } | null }
 
 export class InkView extends TextFileView {
 	engine!: InkEngine;
@@ -515,6 +541,7 @@ export class InkView extends TextFileView {
 		if (icon) setIcon(b, icon); else b.setText(label);
 		b.addEventListener("click", (e) => {
 			e.preventDefault();
+			if (this.editOn) return; // arranging the menu: buttons are dragged, not used
 			if (this.pinEdit && this.pinKeys.includes(key)) { this.togglePin(key); return; } // choosing pins, not using the button
 			onClick();
 		});
@@ -600,38 +627,35 @@ export class InkView extends TextFileView {
 
 	// ---- hand: tap = stays on (pen/finger pan, zoom fixed); hold = pans only while held
 	private handOn = false;
-	private handBtn!: HTMLElement;
+	/** the hand button was held (not tapped): the click that follows the release is not a toggle */
+	private handHeld = false;
 	private setHand(on: boolean) {
 		this.handOn = on;
 		this.engine.panMode = on;
-		this.handBtn.toggleClass("is-active", on);
 		this.renderSplits();
 	}
-	private buildHand(parent: HTMLElement) {
-		const b = this.handBtn = this.btn(parent, "hand", "Hand: move the page (tap to keep on, hold to move while held)", "hand", () => {});
-		let timer = 0, held = false;
+	private wireHand(b: HTMLElement) {
+		let timer = 0;
 		b.addEventListener("pointerdown", () => {
-			held = false;
-			timer = window.setTimeout(() => { held = true; this.engine.panMode = true; b.addClass("is-active"); }, 250);
+			if (this.editOn) return;
+			this.handHeld = false;
+			timer = window.setTimeout(() => { this.handHeld = true; this.engine.panMode = true; b.addClass("is-active"); }, 250);
 		});
 		const release = () => {
 			window.clearTimeout(timer);
-			if (held) { this.engine.panMode = this.handOn; b.toggleClass("is-active", this.handOn); }
+			if (this.handHeld) { this.engine.panMode = this.handOn; b.toggleClass("is-active", this.handOn); }
 		};
 		b.addEventListener("pointerup", release); b.addEventListener("pointercancel", release);
 		b.addEventListener("contextmenu", (e) => e.preventDefault());
-		b.addEventListener("click", () => {
-			if (held) { held = false; return; } // that was a hold, not a tap
-			this.setHand(!this.handOn);
-			if (this.handOn) this.engine.clearSelection();
-		});
 	}
 
-	// ---- split buttons: two modes per button; first tap selects it, tapping again while selected switches mode
+	// ---- paired buttons: two modes per button; first tap selects it, tapping again while selected switches mode
 	private penMode: "pen" | "eraser" = "pen";
 	private splits: { b: HTMLElement; mode: () => 0 | 1; active: () => boolean }[] = [];
+	/** single buttons that show a ring while their tool, colour or size is the one in use */
+	private actives: { b: HTMLElement; on: () => boolean }[] = [];
 
-	private splitBtn(parent: HTMLElement, key: string, label: string, halves: [(el: HTMLElement) => void, (el: HTMLElement) => void],
+	private splitBtn(parent: HTMLElement, key: string, label: string, halves: [Fill, Fill],
 		mode: () => 0 | 1, active: () => boolean, onClick: () => void) {
 		const b = this.btn(parent, key, label, null, onClick);
 		b.empty(); b.addClass("ink-split");
@@ -642,24 +666,23 @@ export class InkView extends TextFileView {
 	}
 
 	private renderSplits() {
-		this.textBtn?.toggleClass("is-active", !this.handOn && this.engine.tool === "text");
+		// every pen icon carries its nib in the current ink colour
+		this.contentEl.querySelectorAll(".ink-nib").forEach((n) => n.setAttribute("fill", this.engine.color));
+		for (const { b, on } of this.actives) b.toggleClass("is-active", on());
+		if (this.shapeHalf && this.shapeHalf.dataset.kind !== (this.engine.shapeKind === "line" ? "line" : "arrow")) {
+			const line = this.engine.shapeKind === "line";
+			this.shapeHalf.dataset.kind = line ? "line" : "arrow";
+			setIcon(this.shapeHalf, line ? "minus" : "move-up-right");
+		}
 		for (const { b, mode, active } of this.splits) {
 			const m = mode();
 			b.toggleClass("is-idle", !active());
-			if (this.penNib) this.penNib.setAttribute("fill", this.engine.color);
-			if (this.shapeHalf && this.shapeHalf.dataset.kind !== (this.engine.shapeKind === "line" ? "line" : "arrow")) {
-				const line = this.engine.shapeKind === "line";
-				this.shapeHalf.dataset.kind = line ? "line" : "arrow";
-				setIcon(this.shapeHalf, line ? "minus" : "move-up-right");
-			}
 			b.querySelectorAll(".ink-half").forEach((h, i) => { h.toggleClass("is-on", i === m); h.toggleClass("is-off", i !== m); });
 		}
 	}
 
 	private sizeLabel = "S";
-	private penNib: SVGElement | null = null;
-	private textBtn: HTMLElement | null = null;
-	/** the shape button's second half: arrow or line, whichever the shape tool gives */
+	/** the paired shape button's second half: arrow or line, whichever the shape tool gives */
 	private shapeHalf: HTMLElement | null = null;
 
 	/** drop a page line (length from settings) and switch to lasso so it can be dragged into place */
@@ -683,60 +706,186 @@ export class InkView extends TextFileView {
 		this.engine.color = c; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
 	}
 
-	private buildToolbar() {
-		// Two clusters (Linea/Procreate-style): drawing tools as a 2-column block top-right,
-		// actions as a small row bottom-right (thumb reach). Pairs sit side by side.
-		const bar = this.contentEl.createDiv({ cls: "ink-toolbar" });
-		const acts = this.contentEl.createDiv({ cls: "ink-actions" });
-		const icon = (name: string) => (el: HTMLElement) => setIcon(el, name);
-		const svg = (inner: string) => (el: HTMLElement) => setSvg(el, `<svg viewBox="0 0 24 24">${inner}</svg>`);
-		// pen drawn with its nib in the current ink colour
-		const pen = (el: HTMLElement) => {
-			svg(`<path d="M17 3l4 4L8 20l-5 1 1-5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path class="ink-nib" d="M4 16l4 4-5 1z" stroke="none"/>`)(el);
-			this.penNib = el.querySelector(".ink-nib");
-		};
+	/** every button the menu can hold: what it shows and what it does. Where each one sits comes from the layout (toolbar.ts). */
+	private toolItems(): Record<string, ToolItem> {
+		const e = this.engine;
+		const icon = (name: string): Fill => (el) => setIcon(el, name);
+		const svg = (inner: string): Fill => (el) => setSvg(el, `<svg viewBox="0 0 24 24">${inner}</svg>`);
+		// pen drawn with its nib in the current ink colour (see renderSplits)
+		const pen = svg(`<path d="M17 3l4 4L8 20l-5 1 1-5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path class="ink-nib" d="M4 16l4 4-5 1z" stroke="none"/>`);
 		const scribble = (c: string) => svg(`<path d="M3 15c3-7 6 3 9-3s6 4 9-2" fill="none" stroke="${c}" stroke-width="3.2" stroke-linecap="round"/>`);
 		const weight = (w: number) => svg(`<path d="M4 16c4-8 8 4 16-6" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round"/>`);
-		const isPen = () => !this.handOn && (this.engine.tool === "pen" || this.engine.tool === "eraser");
-		const isLasso = () => !this.handOn && this.engine.tool === "lasso";
-		this.splitBtn(bar, "pen", "Pen / eraser (tap again to switch)", [pen, icon("eraser")],
-			() => (this.penMode === "pen" ? 0 : 1), isPen,
-			() => this.setTool(isPen() ? (this.penMode === "pen" ? "eraser" : "pen") : this.penMode)).addClass("is-tool");
-		this.splitBtn(bar, "lasso", "Lasso / box select (tap again to switch)", [icon("lasso"), icon("square-dashed")],
-			() => (this.engine.boxSelect ? 1 : 0), isLasso,
-			() => { if (isLasso()) this.engine.boxSelect = !this.engine.boxSelect; this.setTool("lasso"); }).addClass("is-tool");
-		this.splitBtn(bar, "color", "Colour: black / red (tap again to switch)", [scribble(COLORS[0][0]), scribble(COLORS[1][0])],
-			() => (this.colorIdx ? 1 : 0), () => true,
-			() => this.setColor(this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? 1 - this.colorIdx : this.colorIdx));
-		this.splitBtn(bar, "size", "Size: S / M (tap again to switch)", [weight(1.6), weight(3.6)],
-			() => (this.sizeLabel === "S" ? 0 : 1), () => this.sizeLabel === "S" || this.sizeLabel === "M",
-			() => this.setSize(this.sizeLabel === "S" || this.sizeLabel === "M"
-				? (this.engine.tool === "pen" || this.engine.tool === "shape" || this.engine.tool === "text" || this.engine.selection.length ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel)
-				: "S"));
-		// shapes: box, then arrow, then line; ends dropped in a box (or link box) attach to it
-		const isShape = () => !this.handOn && this.engine.tool === "shape";
+		const isPen = () => !this.handOn && (e.tool === "pen" || e.tool === "eraser");
+		const isLasso = () => !this.handOn && e.tool === "lasso";
+		const isShape = () => !this.handOn && e.tool === "shape";
+		// a paired colour or size button switches only while it applies to something; otherwise the tap just goes back to the pen
+		const applies = () => e.tool === "pen" || e.tool === "shape" || e.tool === "text" || e.selection.length > 0;
 		const KINDS: ShapeKind[] = ["rect", "arrow", "line"];
-		this.splitBtn(bar, "shape", "Shapes: box / arrow / line (tap again to switch)", [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
-			() => (this.engine.shapeKind === "rect" ? 0 : 1), isShape,
-			() => {
-				if (isShape()) this.engine.shapeKind = KINDS[(KINDS.indexOf(this.engine.shapeKind) + 1) % KINDS.length];
-				this.setTool("shape");
-			}).addClass("is-tool");
-		// text: tap anywhere to type, or tap a box or text to type in it
-		this.textBtn = this.btn(bar, "text", "Text: tap anywhere to type, or tap a box to type in it", "type", () => this.setTool("text"));
-		this.textBtn.addClass("is-tool");
-		this.buildHand(acts);
-		this.btn(acts, "undo", "Undo", "undo-2", () => this.engine.undo());
-		this.btn(acts, "paste", "Paste: copied ink, or a picture or text copied anywhere", "clipboard-paste", () => { void this.paste(); });
-		this.btn(acts, "pageline", "Add page line", "separator-vertical", () => this.addPageLine());
-		const more = this.btn(acts, "more", "More", "more-horizontal", () => {
-			const r = more.getBoundingClientRect();
+		const shape = (kind: ShapeKind, label: string, name: string): ToolItem => ({
+			label, title: label, icon: name, run: () => { e.shapeKind = kind; this.setTool("shape"); }, on: () => isShape() && e.shapeKind === kind,
+		});
+		return {
+			pen: {
+				label: "Pen / eraser (tap again to switch)", title: "Pen / eraser", icon: "pencil",
+				run: () => this.setTool(isPen() ? (this.penMode === "pen" ? "eraser" : "pen") : this.penMode),
+				split: { halves: [pen, icon("eraser")], mode: () => (this.penMode === "pen" ? 0 : 1), active: isPen, tool: true },
+			},
+			"pen-solo": { label: "Pen", title: "Pen", icon: "pencil", draw: pen, run: () => this.setTool("pen"), on: () => !this.handOn && e.tool === "pen" },
+			eraser: { label: "Eraser", title: "Eraser", icon: "eraser", run: () => this.setTool("eraser"), on: () => !this.handOn && e.tool === "eraser" },
+			lasso: {
+				label: "Lasso / box select (tap again to switch)", title: "Lasso / box select", icon: "lasso",
+				run: () => { if (isLasso()) e.boxSelect = !e.boxSelect; this.setTool("lasso"); },
+				split: { halves: [icon("lasso"), icon("square-dashed")], mode: () => (e.boxSelect ? 1 : 0), active: isLasso, tool: true },
+			},
+			"lasso-solo": { label: "Lasso: circle ink to select it", title: "Lasso", icon: "lasso", run: () => { e.boxSelect = false; this.setTool("lasso"); }, on: () => isLasso() && !e.boxSelect },
+			box: { label: "Box select: drag a box around ink to select it", title: "Box select", icon: "square-dashed", run: () => { e.boxSelect = true; this.setTool("lasso"); }, on: () => isLasso() && e.boxSelect },
+			color: {
+				label: "Colour: black / red (tap again to switch)", title: "Colour: black / red", icon: "palette",
+				run: () => this.setColor(applies() ? 1 - this.colorIdx : this.colorIdx),
+				split: { halves: [scribble(COLORS[0][0]), scribble(COLORS[1][0])], mode: () => (this.colorIdx ? 1 : 0), active: () => true },
+			},
+			black: { label: "Black ink", title: "Black ink", icon: "palette", draw: scribble(COLORS[0][0]), run: () => this.setColor(0), on: () => this.colorIdx === 0 },
+			red: { label: "Red ink", title: "Red ink", icon: "palette", draw: scribble(COLORS[1][0]), run: () => this.setColor(1), on: () => this.colorIdx === 1 },
+			size: {
+				label: "Size: S / M (tap again to switch)", title: "Size: fine / medium", icon: "minus",
+				run: () => this.setSize(applies() ? (this.sizeLabel === "S" ? "M" : "S") : this.sizeLabel),
+				split: { halves: [weight(1.6), weight(3.6)], mode: () => (this.sizeLabel === "S" ? 0 : 1), active: () => true },
+			},
+			"size-s": { label: "Fine line (S)", title: "Fine line", icon: "minus", draw: weight(1.6), run: () => this.setSize("S"), on: () => this.sizeLabel === "S" },
+			"size-m": { label: "Medium line (M)", title: "Medium line", icon: "minus", draw: weight(3.6), run: () => this.setSize("M"), on: () => this.sizeLabel === "M" },
+			// shapes: box, then arrow, then line; ends dropped in a box (or link box) attach to it
+			shape: {
+				label: "Shapes: box / arrow / line (tap again to switch)", title: "Shapes: box / arrow / line", icon: "square",
+				run: () => { if (isShape()) e.shapeKind = KINDS[(KINDS.indexOf(e.shapeKind) + 1) % KINDS.length]; this.setTool("shape"); },
+				split: {
+					halves: [icon("square"), (el) => { this.shapeHalf = el; el.dataset.kind = "arrow"; setIcon(el, "move-up-right"); }],
+					mode: () => (e.shapeKind === "rect" ? 0 : 1), active: isShape, tool: true,
+				},
+			},
+			rect: shape("rect", "Box", "square"),
+			arrow: shape("arrow", "Arrow", "move-up-right"),
+			line: shape("line", "Line", "minus"),
+			// text: tap anywhere to type, or tap a box or text to type in it
+			text: { label: "Text: tap anywhere to type, or tap a box to type in it", title: "Text", icon: "type", run: () => this.setTool("text"), on: () => !this.handOn && e.tool === "text" },
+			hand: {
+				label: "Hand: move the page (tap to keep on, hold to move while held)", title: "Hand: move the page", icon: "hand",
+				run: () => {
+					if (this.handHeld) { this.handHeld = false; return; } // that was a hold, not a tap
+					this.setHand(!this.handOn);
+					if (this.handOn) e.clearSelection();
+				},
+				on: () => this.handOn, wire: (b) => this.wireHand(b),
+			},
+			undo: { label: "Undo", title: "Undo", icon: "undo-2", run: () => e.undo() },
+			redo: { label: "Redo", title: "Redo", icon: "redo-2", run: () => e.redo() },
+			paste: { label: "Paste: copied ink, or a picture or text copied anywhere", title: "Paste", icon: "clipboard-paste", run: () => { void this.paste(); } },
+			pageline: { label: "Add page line", title: "Add page line", icon: "separator-vertical", run: () => this.addPageLine() },
+			link: { label: "Insert link to note", title: "Insert link to note", icon: "link", run: () => { void this.insertLink(); } },
+			picture: { label: "Insert picture", title: "Insert picture…", icon: "image-plus", run: () => this.pickImage() },
+			touch: { label: "Touch draws (palm guard off)", title: "Touch draws (palm guard off)", icon: "hand-metal", run: () => this.toggleTouch(), on: () => e.touchDraws, check: true },
+		};
+	}
+
+	private items: Record<string, ToolItem> = {};
+	private bar!: HTMLElement;
+	private acts!: HTMLElement;
+
+	/** the layout in use: the chosen ready-made one, or the user's own */
+	private layout(): ToolbarLayout {
+		const s = live.settings;
+		return normalizeLayout(s.toolbarLayout ?? PRESETS[isPreset(s.toolbarPreset) ? s.toolbarPreset : "paper"].layout);
+	}
+	private position(): ToolbarPosition {
+		const p = live.settings.toolbarPosition;
+		return POSITIONS.includes(p) ? p : "right";
+	}
+
+	private buildToolbar() {
+		// Two clusters (Linea/Procreate-style): drawing tools as a block on one edge (2 columns on a side,
+		// one row along the top or bottom), actions as a small row in a corner (thumb reach).
+		this.scrim = this.contentEl.createDiv({ cls: "ink-scrim is-hidden" });
+		this.bar = this.contentEl.createDiv({ cls: "ink-toolbar" });
+		this.bar.dataset.zone = "tools";
+		this.acts = this.contentEl.createDiv({ cls: "ink-actions" });
+		this.acts.dataset.zone = "actions";
+		this.editEl = this.contentEl.createDiv({ cls: "ink-edit is-hidden" });
+		this.dropMark = this.contentEl.createDiv({ cls: "ink-drop-mark is-hidden" });
+		this.edgeHint = this.contentEl.createDiv({ cls: "ink-edge-hint is-hidden" });
+		this.refreshToolbar();
+	}
+
+	/** draw the menu again from the settings (layout, position, pins) */
+	refreshToolbar() {
+		const pos = this.position();
+		for (const p of POSITIONS) this.contentEl.toggleClass("ink-pos-" + p, p === pos);
+		this.renderToolbar();
+	}
+
+	private renderToolbar() {
+		const layout = this.layout();
+		this.items = this.toolItems();
+		this.bar.empty(); this.acts.empty();
+		this.buttons.clear(); this.splits = []; this.actives = []; this.shapeHalf = null;
+		for (const zone of ["tools", "actions"] as const) {
+			for (const id of layout[zone]) {
+				const b = this.makeItem(zone === "tools" ? this.bar : this.acts, id);
+				if (b) this.wireDrag(b, id);
+			}
+		}
+		this.makeMore(layout);
+		this.pinKeys = layout.tools;
+		this.bar.toggleClass("is-empty", !layout.tools.length);
+		this.pinBtn = this.btn(this.bar, "pins", "Choose what stays visible: tap buttons to pin or unpin them", "pin", () => this.setPinEdit(!this.pinEdit));
+		this.pinBtn.addClass("ink-pinbtn");
+		const grip = this.bar.createEl("button", { cls: "ink-btn ink-pinbtn ink-gripbtn", attr: { "aria-label": "Drag to an edge of the page to move the toolbar there" } });
+		setIcon(grip, "move");
+		this.wireGrip(grip);
+		this.expandBtn = this.btn(this.bar, "expand", "Show all tools", "chevron-left", () => this.setExpanded(!this.expanded));
+		this.expandBtn.addClass("ink-edge-tab");
+		if (this.editOn) this.renderEditTray(layout);
+		this.applyPins();
+		this.renderSplits();
+	}
+
+	/** one button of the menu, built from its description */
+	private makeItem(parent: HTMLElement, id: string): HTMLElement | null {
+		const it = this.items[id];
+		if (!it) return null;
+		if (it.split) {
+			const b = this.splitBtn(parent, id, it.label, it.split.halves, it.split.mode, it.split.active, it.run);
+			if (it.split.tool) b.addClass("is-tool");
+			return b;
+		}
+		const b = this.btn(parent, id, it.label, it.icon, it.run);
+		if (it.draw) { b.empty(); it.draw(b); }
+		const on = it.on;
+		if (on) this.actives.push({ b, on });
+		it.wire?.(b);
+		return b;
+	}
+
+	/** the "…" button: always the last of the actions row. Its menu lists the buttons the layout puts there. */
+	private makeMore(layout: ToolbarLayout) {
+		const more = this.btn(this.acts, "more", "More", "more-horizontal", () => {
+			const r = more.getBoundingClientRect(), v = this.contentEl.getBoundingClientRect();
+			// open away from the corner the button is in
+			const right = r.left + r.width / 2 > v.left + v.width / 2, low = r.top + r.height / 2 > v.top + v.height / 2;
 			this.toggleMenu("more", (m) => {
-				m.addItem((i) => i.setTitle("Redo").setIcon("redo-2").onClick(() => this.engine.redo()));
-				m.addSeparator();
-				m.addItem((i) => i.setTitle("Insert link to note").setIcon("link").onClick(() => this.insertLink()));
-				m.addItem((i) => i.setTitle("Insert picture…").setIcon("image-plus").onClick(() => this.pickImage()));
-				m.addItem((i) => i.setTitle("Touch draws (palm guard off)").setIcon("hand-metal").setChecked(this.engine.touchDraws).onClick(() => this.toggleTouch()));
+				let group = "";
+				for (const id of layout.more) {
+					const it = this.items[id];
+					if (!it) continue;
+					// a line between kinds of buttons: tools you pick, things you do, switches
+					const g = it.check ? "switch" : it.on ? "tool" : "action";
+					if (group && g !== group) m.addSeparator();
+					group = g;
+					m.addItem((i) => {
+						i.setTitle(it.title).setIcon(it.icon).onClick(() => it.run());
+						if (it.on) i.setChecked(it.on());
+					});
+				}
+				if (layout.more.length) m.addSeparator();
+				m.addItem((i) => i.setTitle("Edit toolbar…").setIcon("settings-2").onClick(() => this.setEdit(true)));
 				if (!live.settings.devMode) return;
 				m.addSeparator();
 				m.addItem((i) => i.setTitle("Performance overlay").setIcon("gauge").setChecked(!this.perfEl.hasClass("is-hidden")).onClick(() => this.togglePerf()));
@@ -755,29 +904,17 @@ export class InkView extends TextFileView {
 				m.addItem((i) => i.setTitle(`6 Smoothing ${exp.streamline} → ${this.nextStreamline()}`).onClick(() => this.setExp({ streamline: this.nextStreamline() })));
 				m.addItem((i) => i.setTitle("All tldraw-like").setIcon("check-check").onClick(() => this.setExp(EXP_TLDRAW)));
 				m.addItem((i) => i.setTitle("Reset to defaults").setIcon("rotate-ccw").onClick(() => this.setExp(EXP_DEFAULTS)));
-			}, { x: r.right, y: r.top - 4, left: true }); // bottom-right: open up and to the left
+			}, { x: right ? r.right : r.left, y: low ? r.top - 4 : r.bottom + 4, left: right });
 		});
-
-		this.renderSplits();
-		this.buildPins(bar);
 	}
 
-	// ---- edge tab: the top toolbar folds into the right edge, showing only the pinned buttons.
+	// ---- edge tab: the tool block folds into its edge, showing only the pinned buttons.
 	// The tab opens all of them; touching the page folds it again. The pin button picks what stays.
 	private pinKeys: string[] = [];
 	private expanded = false;
 	private pinEdit = false;
 	private expandBtn!: HTMLElement;
 	private pinBtn!: HTMLElement;
-
-	private buildPins(bar: HTMLElement) {
-		this.pinKeys = [...this.buttons].filter(([, b]) => b.parentElement === bar).map(([k]) => k);
-		this.pinBtn = this.btn(bar, "pins", "Choose what stays visible: tap buttons to pin or unpin them", "pin", () => this.setPinEdit(!this.pinEdit));
-		this.pinBtn.addClass("ink-pinbtn");
-		this.expandBtn = this.btn(bar, "expand", "Show all tools", "chevron-left", () => this.setExpanded(!this.expanded));
-		this.expandBtn.addClass("ink-edge-tab");
-		this.applyPins();
-	}
 
 	private setExpanded(on: boolean) {
 		this.expanded = on;
@@ -800,13 +937,233 @@ export class InkView extends TextFileView {
 
 	private applyPins() {
 		const pins = new Set(live.settings.pinnedTools);
-		this.contentEl.toggleClass("ink-tools-collapsed", !this.expanded);
+		const open = this.expanded || this.editOn; // arranging the menu needs every button on screen
+		this.contentEl.toggleClass("ink-tools-collapsed", !open);
 		this.contentEl.toggleClass("ink-pin-edit", this.pinEdit);
 		for (const k of this.pinKeys) this.buttons.get(k)?.toggleClass("is-pinned", pins.has(k));
-		setIcon(this.expandBtn, this.expanded ? "chevron-right" : "chevron-left");
-		this.expandBtn.setAttribute("aria-label", this.expanded ? "Fold the toolbar into the edge" : "Show all tools");
+		// the tab's arrow shows where the block goes: out of its edge to open, back into it to fold
+		const out = { right: "chevron-left", left: "chevron-right", top: "chevron-down", bottom: "chevron-up" };
+		const back = { right: "chevron-right", left: "chevron-left", top: "chevron-up", bottom: "chevron-down" };
+		setIcon(this.expandBtn, (open ? back : out)[this.position()]);
+		this.expandBtn.setAttribute("aria-label", open ? "Fold the toolbar into the edge" : "Show all tools");
 		setIcon(this.pinBtn, this.pinEdit ? "check" : "pin");
 		this.pinBtn.setAttribute("aria-label", this.pinEdit ? "Done choosing pins" : "Choose what stays visible: tap buttons to pin or unpin them");
+	}
+
+	// ---- arranging the menu (More → Edit toolbar): drag buttons between the tool block, the actions row,
+	// the More menu and "hidden"; tap a paired button to split it; drag the grip to move the block to another edge.
+	private editOn = false;
+	private editSel: string | null = null;
+	private scrim!: HTMLElement;
+	private editEl!: HTMLElement;
+	private dropMark!: HTMLElement;
+	private edgeHint!: HTMLElement;
+
+	setEdit(on: boolean) {
+		this.editOn = on;
+		this.editSel = null;
+		this.pinEdit = false;
+		this.closeMenus();
+		if (on && this.handOn) this.setHand(false);
+		this.contentEl.toggleClass("ink-editing", on);
+		this.scrim.toggleClass("is-hidden", !on);
+		this.editEl.toggleClass("is-hidden", !on);
+		this.renderToolbar();
+	}
+
+	/** keep the user's own layout (from now on it is "Custom") and redraw every open drawing */
+	private saveLayout(l: ToolbarLayout, pins?: string[]) {
+		const s = live.settings;
+		s.toolbarLayout = l;
+		s.toolbarPreset = "custom";
+		if (pins) s.pinnedTools = pins;
+		void this.plugin().saveSettings();
+		this.plugin().refreshToolbars();
+	}
+
+	private renderEditTray(layout: ToolbarLayout) {
+		const el = this.editEl, s = live.settings;
+		el.empty();
+		const head = el.createDiv({ cls: "ink-edit-head" });
+		head.createDiv({ cls: "ink-edit-title", text: "Edit toolbar" });
+		head.createEl("button", { cls: "mod-cta", text: "Done" }).addEventListener("click", () => this.setEdit(false));
+		el.createDiv({ cls: "ink-edit-help", text: "Drag a button to move it: inside the toolbar, to the row of actions, or into the lists below." });
+
+		const list = (zone: "more" | "hidden", title: string, ids: string[], empty: string) => {
+			el.createDiv({ cls: "ink-edit-label", text: title });
+			const box = el.createDiv({ cls: "ink-edit-list" });
+			box.dataset.zone = zone;
+			if (!ids.length) box.createDiv({ cls: "ink-edit-empty", text: empty });
+			for (const id of ids) {
+				const it = this.items[id];
+				if (!it) continue;
+				const chip = box.createDiv({ cls: "ink-chip" });
+				this.makeItem(chip, id);
+				chip.createSpan({ text: it.title });
+				this.wireDrag(chip, id);
+			}
+		};
+		list("more", "In the More (…) menu", layout.more, "Drag buttons here to keep them in the More menu.");
+		list("hidden", "Hidden", hiddenItems(layout), "Drag buttons here to hide them.");
+
+		// the tapped button: split a paired button in two, or put separate buttons back together
+		const sel = this.editSel, it = sel ? this.items[sel] : null, zone = sel ? zoneOf(layout, sel) : null;
+		const row = el.createDiv({ cls: "ink-edit-row" });
+		const pins = s.pinnedTools;
+		if (sel && it && PAIRS[sel] && zone) {
+			row.createSpan({ text: it.title });
+			row.createEl("button", { text: "Split into separate buttons" }).addEventListener("click", () => {
+				this.editSel = null;
+				this.saveLayout(splitPair(layout, sel), pins.includes(sel) ? [...pins, ...PAIRS[sel]] : undefined);
+			});
+		} else if (sel && it && pairOf(sel) && zone && zone !== "more") {
+			const pair = pairOf(sel)!;
+			row.createSpan({ text: it.title });
+			row.createEl("button", { text: `Join into one button (${this.items[pair].title})` }).addEventListener("click", () => {
+				this.editSel = null;
+				this.saveLayout(joinPair(layout, sel), PAIRS[pair].some((x) => pins.includes(x)) ? [...pins, pair] : undefined);
+			});
+		} else {
+			row.createSpan({ cls: "ink-edit-empty", text: "Tap a button that holds two tools to split it into separate buttons, or a separate one to join it back." });
+		}
+
+		const pos = el.createDiv({ cls: "ink-edit-row" });
+		pos.createSpan({ text: "Toolbar on the" });
+		for (const p of POSITIONS) {
+			const b = pos.createEl("button", { text: p[0].toUpperCase() + p.slice(1) });
+			b.toggleClass("mod-cta", p === this.position());
+			b.addEventListener("click", () => this.setPosition(p));
+		}
+		const reset = el.createDiv({ cls: "ink-edit-row" });
+		reset.createSpan({ text: "Start again from" });
+		for (const [id, p] of Object.entries(PRESETS)) {
+			const b = reset.createEl("button", { text: p.name, attr: { "aria-label": p.desc } });
+			b.toggleClass("mod-cta", s.toolbarPreset === id);
+			b.addEventListener("click", () => {
+				this.editSel = null;
+				applyPreset(s, id as PresetId);
+				void this.plugin().saveSettings();
+				this.plugin().refreshToolbars();
+			});
+		}
+	}
+
+	private setPosition(p: ToolbarPosition) {
+		live.settings.toolbarPosition = p;
+		void this.plugin().saveSettings();
+		this.plugin().refreshToolbars();
+	}
+
+	/** while arranging: `el` (a button or a list chip) can be dragged to another place; a tap selects it */
+	private wireDrag(el: HTMLElement, id: string) {
+		el.dataset.item = id;
+		if (!this.editOn) return;
+		el.toggleClass("is-selected", this.editSel === id);
+		el.addEventListener("pointerdown", (e) => {
+			if (!this.editOn || e.button > 0) return;
+			const r = el.getBoundingClientRect();
+			let ghost: HTMLElement | null = null, drop: DropTarget | null = null;
+			el.setPointerCapture(e.pointerId);
+			const move = (ev: PointerEvent) => {
+				if (ev.pointerId !== e.pointerId) return;
+				if (!ghost) {
+					if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 8) return; // still a tap
+					ghost = el.cloneNode(true) as HTMLElement;
+					ghost.addClass("ink-drag-ghost");
+					ghost.removeClass("is-selected");
+					ghost.removeAttribute("data-item");
+					this.contentEl.appendChild(ghost);
+					el.addClass("is-dragging");
+				}
+				const v = this.contentEl.getBoundingClientRect();
+				ghost.setCssProps({
+					"--ink-ghost-w": `${r.width}px`, "--ink-ghost-h": `${r.height}px`,
+					"--ink-ghost-x": `${ev.clientX - v.left - r.width / 2}px`, "--ink-ghost-y": `${ev.clientY - v.top - r.height / 2}px`,
+				});
+				drop = this.dropTarget(ev.clientX, ev.clientY, id);
+				this.showDrop(drop);
+			};
+			const end = (ev: PointerEvent) => {
+				if (ev.pointerId !== e.pointerId) return;
+				el.removeEventListener("pointermove", move);
+				el.removeEventListener("pointerup", end);
+				el.removeEventListener("pointercancel", end);
+				this.showDrop(null);
+				if (!ghost) { // a tap: select it (tap again to let go)
+					if (ev.type === "pointerup") { this.editSel = this.editSel === id ? null : id; this.renderToolbar(); }
+					return;
+				}
+				ghost.remove();
+				el.removeClass("is-dragging");
+				if (ev.type === "pointerup" && drop) this.saveLayout(moveItem(this.layout(), id, drop.zone, drop.before));
+			};
+			el.addEventListener("pointermove", move);
+			el.addEventListener("pointerup", end);
+			el.addEventListener("pointercancel", end);
+		});
+	}
+
+	/** where a dragged button would land: the zone under (or near) the pointer and the button it goes in front of */
+	private dropTarget(x: number, y: number, dragged: string): DropTarget | null {
+		let zoneEl: HTMLElement | null = null, near = 28;
+		this.contentEl.querySelectorAll<HTMLElement>("[data-zone]").forEach((z) => {
+			const r = z.getBoundingClientRect();
+			const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+			if (d < near) { near = d; zoneEl = z; }
+		});
+		const found = zoneEl as HTMLElement | null;
+		if (!found) return null;
+		const zone = found.dataset.zone as Zone | "hidden";
+		if (zone === "hidden") return { zone, zoneEl: found, before: null, mark: null };
+		const kids = Array.from(found.querySelectorAll<HTMLElement>("[data-item]")).filter((k) => k.dataset.item !== dragged);
+		// reading order: the first button the pointer comes before (above its row, or left of its middle)
+		for (const k of kids) {
+			const r = k.getBoundingClientRect();
+			if (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) return { zone, zoneEl: found, before: k.dataset.item ?? null, mark: { x: r.left - 4, y: r.top, h: r.height } };
+		}
+		const last = kids[kids.length - 1]?.getBoundingClientRect();
+		return { zone, zoneEl: found, before: null, mark: last ? { x: last.right + 1, y: last.top, h: last.height } : null };
+	}
+
+	private showDrop(t: DropTarget | null) {
+		this.contentEl.querySelectorAll("[data-zone]").forEach((z) => z.toggleClass("is-drop-zone", z === t?.zoneEl));
+		this.dropMark.toggleClass("is-hidden", !t?.mark);
+		if (!t?.mark) return;
+		const v = this.contentEl.getBoundingClientRect();
+		this.dropMark.setCssProps({ "--ink-mark-x": `${t.mark.x - v.left}px`, "--ink-mark-y": `${t.mark.y - v.top}px`, "--ink-mark-h": `${t.mark.h}px` });
+	}
+
+	/** the grip on the tool block: drag it towards an edge of the page and the block moves there */
+	private wireGrip(grip: HTMLElement) {
+		grip.addEventListener("pointerdown", (e) => {
+			if (!this.editOn || e.button > 0) return;
+			let edge: ToolbarPosition | null = null;
+			grip.setPointerCapture(e.pointerId);
+			const show = (p: ToolbarPosition | null) => {
+				this.edgeHint.toggleClass("is-hidden", !p);
+				for (const q of POSITIONS) this.edgeHint.toggleClass("is-" + q, q === p);
+			};
+			const move = (ev: PointerEvent) => {
+				if (ev.pointerId !== e.pointerId) return;
+				if (!edge && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 8) return;
+				// the closest edge of the drawing
+				const v = this.contentEl.getBoundingClientRect();
+				const d: [ToolbarPosition, number][] = [["left", ev.clientX - v.left], ["right", v.right - ev.clientX], ["top", ev.clientY - v.top], ["bottom", v.bottom - ev.clientY]];
+				edge = d.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
+				show(edge);
+			};
+			const end = (ev: PointerEvent) => {
+				if (ev.pointerId !== e.pointerId) return;
+				grip.removeEventListener("pointermove", move);
+				grip.removeEventListener("pointerup", end);
+				grip.removeEventListener("pointercancel", end);
+				show(null);
+				if (edge && ev.type === "pointerup") this.setPosition(edge);
+			};
+			grip.addEventListener("pointermove", move);
+			grip.addEventListener("pointerup", end);
+			grip.addEventListener("pointercancel", end);
+		});
 	}
 
 	/** zoom chip, bottom-left: [padlock] [split number]. Zooming itself is pinch / ctrl-scroll.

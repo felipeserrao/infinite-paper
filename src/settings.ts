@@ -1,5 +1,6 @@
 import { AbstractInputSuggest, App, PluginSettingTab, Setting, TFolder, moment, normalizePath } from "obsidian";
 import type InfinitePaperPlugin from "./main";
+import { PRESETS, PresetId, ToolbarLayout, ToolbarPosition, isPreset } from "./toolbar";
 
 // Not in the public typings, but long-standing and widely used: the "Files and links" attachment setting.
 declare module "obsidian" { interface Vault { getConfig?(key: string): unknown } }
@@ -37,6 +38,12 @@ export interface InkSettings {
 	moveGuides: boolean;
 	/** toolbar buttons that stay visible when the toolbar is folded into the edge (this device only) */
 	pinnedTools: string[];
+	/** the menu's layout: one of the ready-made ones, or "custom" (then `toolbarLayout` holds it) */
+	toolbarPreset: PresetId | "custom";
+	/** the user's own layout, made in "Edit toolbar"; null while a ready-made one is in use */
+	toolbarLayout: ToolbarLayout | null;
+	/** the edge of the drawing the tool block sits on */
+	toolbarPosition: ToolbarPosition;
 }
 
 export const DEFAULT_SETTINGS: InkSettings = {
@@ -54,7 +61,17 @@ export const DEFAULT_SETTINGS: InkSettings = {
 	penMode: false,
 	moveGuides: false,
 	pinnedTools: ["pen", "lasso"],
+	toolbarPreset: "paper",
+	toolbarLayout: null,
+	toolbarPosition: "right",
 };
+
+/** switch to a ready-made layout: its buttons, and the ones it keeps visible when the toolbar is folded */
+export function applyPreset(s: InkSettings, id: PresetId) {
+	s.toolbarPreset = id;
+	s.toolbarLayout = null;
+	s.pinnedTools = [...PRESETS[id].pins];
+}
 
 /** the plugin's current settings, for code (like the view) that has no handle on the plugin */
 export const live: { settings: InkSettings } = { settings: { ...DEFAULT_SETTINGS } };
@@ -146,6 +163,36 @@ export class InkSettingTab extends PluginSettingTab {
 				const n = Number(v);
 				if (n > 0) { s.pageLineLength = n; await save(); }
 			}));
+
+		new Setting(el).setName("Toolbar").setHeading();
+		const custom = !isPreset(s.toolbarPreset);
+		new Setting(el)
+			.setName("Layout")
+			.setDesc(createFragment((f) => {
+				for (const p of Object.values(PRESETS)) f.createDiv({ text: `${p.name}: ${p.desc}` });
+				f.createDiv({ text: "To make your own, open a drawing and choose More (…) → Edit toolbar: drag buttons where you want them, into the More menu, or out of sight." });
+			}))
+			.addDropdown((d) => {
+				for (const [id, p] of Object.entries(PRESETS)) d.addOption(id, p.name);
+				if (custom) d.addOption("custom", "Custom (your own)");
+				d.setValue(custom ? "custom" : s.toolbarPreset).onChange(async (v) => {
+					if (!isPreset(v)) return;
+					applyPreset(s, v);
+					await save();
+					this.plugin.refreshToolbars();
+					this.display();
+				});
+			});
+		new Setting(el)
+			.setName("Position")
+			.setDesc("The edge of the drawing the tools sit on. On the left, everything is mirrored for left-handed writing. Along the top or bottom, the tools form one row. The actions row and the zoom control move to the corners left free.")
+			.addDropdown((d) => d
+				.addOption("right", "Right")
+				.addOption("left", "Left")
+				.addOption("top", "Top")
+				.addOption("bottom", "Bottom")
+				.setValue(s.toolbarPosition)
+				.onChange(async (v) => { s.toolbarPosition = v as ToolbarPosition; await save(); this.plugin.refreshToolbars(); }));
 
 		new Setting(el).setName("Zoom").setHeading();
 		new Setting(el)
