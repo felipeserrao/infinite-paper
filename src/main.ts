@@ -39,7 +39,7 @@ export default class InfinitePaperPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		loadExp(this.app);
+		loadExp(this.app, this.settings.devMode);
 		try {
 			this.setup();
 		} catch (e) {

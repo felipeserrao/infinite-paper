@@ -177,7 +177,7 @@ export class InkSettingTab extends PluginSettingTab {
 		new Setting(el).setName("Advanced").setHeading();
 		new Setting(el)
 			.setName("Developer mode")
-			.setDesc("Shows the smoothness tests and performance overlay in the toolbar's More menu, plus the Dev commands (compare with tldraw, synthetic stroke stress tests).")
+			.setDesc("Shows the smoothness tests and performance overlay in the toolbar's More menu, plus the Dev commands (compare with tldraw, synthetic stroke stress tests). Smoothness switches you change apply only while this is on; turning it off goes back to the defaults the next time Obsidian starts.")
 			.addToggle((t) => t.setValue(s.devMode).onChange(async (v) => { s.devMode = v; await save(); }));
 
 		const build = testBuild();

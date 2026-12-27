@@ -2,7 +2,9 @@ import type { App } from "obsidian";
 
 /**
  * Smoothness experiments: each switch copies one thing tldraw does differently.
- * Saved per device and vault (Obsidian's local storage) so each device can differ. Shown only in developer mode.
+ * EXP_DEFAULTS is what everyone gets (picked on the iPad, 2026-12-27: switches 1, 2, 3, 5, 8, 9 on).
+ * Changing them is a developer-mode tool: saved per device and vault (Obsidian's local storage), and used only
+ * while developer mode is on, so turning it off goes back to the defaults.
  */
 export interface Exp {
 	/** finished ink re-rendered as vectors at exact screen resolution once the camera is still */
@@ -28,15 +30,16 @@ export interface Exp {
 	streamline: number;
 }
 
-export const EXP_DEFAULTS: Exp = { crisp: false, rafBatch: false, fps60: false, desync: true, tlFilter: false, centerline: false, noCoalesced: false, tlPoints: false, tlCurve: false, streamline: 0.62 };
+export const EXP_DEFAULTS: Exp = { crisp: true, rafBatch: true, fps60: false, desync: true, tlFilter: false, centerline: true, noCoalesced: false, tlPoints: true, tlCurve: true, streamline: 0.62 };
 export const EXP_TLDRAW: Partial<Exp> = { crisp: true, rafBatch: true, fps60: true, desync: false, tlFilter: true, centerline: true, noCoalesced: true, tlPoints: true, tlCurve: true, streamline: 0.64 };
 
 const KEY = "infinite-paper-exp";
 
 export const exp: Exp = { ...EXP_DEFAULTS };
 
-/** read the saved switches (plugin load) */
-export function loadExp(app: App) {
+/** plugin load: the saved switches in developer mode, otherwise the defaults */
+export function loadExp(app: App, devMode: boolean) {
+	if (!devMode) return;
 	const saved: unknown = app.loadLocalStorage(KEY);
 	if (saved && typeof saved === "object") Object.assign(exp, EXP_DEFAULTS, saved as Partial<Exp>);
 }
