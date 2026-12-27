@@ -633,7 +633,7 @@ export class InkView extends TextFileView {
 		}
 	}
 
-	private sizeLabel = "M";
+	private sizeLabel = "S";
 	private penNib: SVGElement | null = null;
 	private textBtn: HTMLElement | null = null;
 	/** the shape button's second half: arrow or line, whichever the shape tool gives */

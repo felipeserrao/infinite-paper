@@ -62,7 +62,7 @@ export class InkEngine {
 	/** new arrows go at right angles (tldraw's elbow arrows, most of what was drawn there) or curve */
 	elbowArrows = true;
 	color = "#1e1e1e";
-	size = 4.5;
+	size = 3;
 	touchDraws = false;
 	/** setting "Pen mode": once the pen touches the page, one finger stops moving it (two fingers still pan and zoom) */
 	penOnly: () => boolean = () => false;
