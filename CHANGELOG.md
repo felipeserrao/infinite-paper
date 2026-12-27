@@ -2,7 +2,12 @@
 
 User-facing changes, newest first. Every change that reaches `main` adds a line under **Unreleased** (what changed and why, in a user's words). The session that publishes a release renames **Unreleased** to the version and uses it as the release notes. Older releases: see [GitHub releases](https://github.com/felipeserrao/infinite-paper/releases).
 
-## Unreleased (next: 1.2.3)
+## Unreleased (next: 1.3.0)
+
+- **Choose your toolbar layout.** Settings → Toolbar → Layout has three ready-made layouts: *Infinite Paper* (as before: few buttons, each holding two tools), *Classic* (one button per tool, as in most drawing apps, with redo next to undo) and *Minimal* (pen, eraser, lasso and undo; the rest in the More menu).
+- **Put the toolbar on any edge.** Settings → Toolbar → Position: right (as before), left (everything mirrored, for left-handed writing), top or bottom (the tools form one row). The actions row and the zoom control move to the corners left free.
+- **Arrange the buttons yourself.** More (…) → Edit toolbar: drag any button to reorder it, to the actions row, into the More menu, or to "Hidden". Tap a button that holds two tools to split it into separate buttons (or join them back). Drag the round grip on the toolbar towards an edge to move the toolbar there.
+- **The pen starts on the fine line.** A new drawing used to start on the medium size (M); it now starts on the fine one (S).
 
 ## 1.2.2 (2026-12-13)
 
