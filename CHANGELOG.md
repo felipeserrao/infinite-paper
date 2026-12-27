@@ -5,6 +5,7 @@ User-facing changes, newest first. Every change that reaches `main` adds a line 
 ## Unreleased (next: 1.2.3)
 
 - **Smoother writing by default.** New ink is drawn the way tldraw draws it: an even round-pen line with tldraw's smoothing and curves, updated once per screen refresh, and finished ink is redrawn sharp once the page stops moving. These were options in developer mode; they are now the standard, and the options stay in developer mode only.
+- **Removed the L and XL pen sizes from the More menu.** They were two extra-thick pens with unclear names; the toolbar's S / M button covers handwriting. Ink already drawn thick stays as it is.
 
 ## 1.2.2 (2026-12-13)
 
