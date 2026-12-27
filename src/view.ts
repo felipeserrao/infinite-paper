@@ -25,7 +25,7 @@ function lineTarget(raw: string) { return raw.replace(/^\[\[|\]\]$/g, "").split(
 function setSvg(el: HTMLElement, markup: string) { el.empty(); el.append(sanitizeHTMLToDom(markup)); }
 
 const COLORS: [string, string][] = [["#1e1e1e", "Black"], ["#e03131", "Red"]];
-const SIZES: [string, number][] = [["S", 3], ["M", 4.5], ["L", 6], ["XL", 11]];
+const SIZES: [string, number][] = [["S", 3], ["M", 4.5]];
 
 export class InkView extends TextFileView {
 	engine!: InkEngine;
@@ -672,8 +672,6 @@ export class InkView extends TextFileView {
 		const sz = SIZES.find(([l]) => l === label)![1];
 		if (this.engine.restyleSelection({ size: sz })) { this.sizeLabel = label; this.renderSplits(); return; } // resize the selected ink instead
 		this.engine.size = sz; this.sizeLabel = label; this.setTool(this.engine.tool === "shape" || this.engine.tool === "text" ? this.engine.tool : "pen");
-		// L / XL live in the "more" menu: mark the menu button while one of them is the size
-		this.buttons.get("more")?.toggleClass("is-active", label === "L" || label === "XL");
 	}
 
 	private colorIdx = 0;
@@ -735,8 +733,6 @@ export class InkView extends TextFileView {
 			const r = more.getBoundingClientRect();
 			this.toggleMenu("more", (m) => {
 				m.addItem((i) => i.setTitle("Redo").setIcon("redo-2").onClick(() => this.engine.redo()));
-				m.addSeparator();
-				for (const l of ["L", "XL"]) m.addItem((i) => i.setTitle(`Size ${l}`).setChecked(this.engine.size === SIZES.find(([x]) => x === l)![1]).onClick(() => this.setSize(l)));
 				m.addSeparator();
 				m.addItem((i) => i.setTitle("Insert link to note").setIcon("link").onClick(() => this.insertLink()));
 				m.addItem((i) => i.setTitle("Insert picture…").setIcon("image-plus").onClick(() => this.pickImage()));
