@@ -4,6 +4,8 @@ User-facing changes, newest first. Every change that reaches `main` adds a line 
 
 ## Unreleased (next: 1.2.3)
 
+- **Smoother writing by default.** New ink is drawn the way tldraw draws it: an even round-pen line with tldraw's smoothing and curves, updated once per screen refresh, and finished ink is redrawn sharp once the page stops moving. These were options in developer mode; they are now the standard, and the options stay in developer mode only.
+
 ## 1.2.2 (2026-12-13)
 
 - **A pasted picture no longer grabs the handwriting under it.** A picture pasted or inserted on top of writing came selected together with that writing, so dragging it into place dragged the writing too. Now only the new picture is selected.

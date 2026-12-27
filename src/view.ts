@@ -735,7 +735,7 @@ export class InkView extends TextFileView {
 				flag("tlCurve", "9 tldraw curve shape (with 5)");
 				m.addItem((i) => i.setTitle(`6 Smoothing ${exp.streamline} → ${this.nextStreamline()}`).onClick(() => this.setExp({ streamline: this.nextStreamline() })));
 				m.addItem((i) => i.setTitle("All tldraw-like").setIcon("check-check").onClick(() => this.setExp(EXP_TLDRAW)));
-				m.addItem((i) => i.setTitle("Reset to ours").setIcon("rotate-ccw").onClick(() => this.setExp(EXP_DEFAULTS)));
+				m.addItem((i) => i.setTitle("Reset to defaults").setIcon("rotate-ccw").onClick(() => this.setExp(EXP_DEFAULTS)));
 			}, { x: r.right, y: r.top - 4, left: true }); // bottom-right: open up and to the left
 		});
 
